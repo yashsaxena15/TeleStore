@@ -144,7 +144,7 @@ private enum class SheetPage { MAIN, QUALITY, CAPTIONS, AUDIO, SPEED, SLEEP, MOR
 @androidx.annotation.OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VideoScreen(vm: VideoViewModel, api: TeleStoreApi, onBack: () -> Unit, onDownload: (FileItem) -> Unit, onSaveToPlaylist: (FileItem) -> Unit = {}) {
+fun VideoScreen(vm: VideoViewModel, api: TeleStoreApi, onBack: () -> Unit, onDownload: (FileItem) -> Unit, onSaveToPlaylist: ((FileItem) -> Unit)? = null) {
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = context.findActivity() as? MainActivity
@@ -354,7 +354,7 @@ fun VideoScreen(vm: VideoViewModel, api: TeleStoreApi, onBack: () -> Unit, onDow
                 onPlay = vm::playAt,
                 onStar = vm::toggleStar,
                 onDownload = { state.item?.let(onDownload) },
-                onSave = { state.item?.let(onSaveToPlaylist) },
+                onSave = onSaveToPlaylist?.let { save -> { state.item?.let(save); Unit } },
                 onInfo = { info = state.item },
                 onAutoplay = vm::setAutoplay,
             )
@@ -604,7 +604,8 @@ private fun Details(
     onPlay: (Int) -> Unit,
     onStar: () -> Unit,
     onDownload: () -> Unit,
-    onSave: () -> Unit,
+    /** Null: no playlists in this app. */
+    onSave: (() -> Unit)?,
     onInfo: () -> Unit,
     onAutoplay: (Boolean) -> Unit,
 ) {
@@ -629,7 +630,7 @@ private fun Details(
                 // Stars and playlists are the viewer's own: not for someone else's shared video
                 if (!item.fromShare) {
                     item { ActionChip(if (item.starred) Icons.Filled.Star else Icons.Filled.StarBorder, if (item.starred) "Starred" else "Star", onStar) }
-                    item { ActionChip(Icons.AutoMirrored.Filled.PlaylistAdd, "Save", onSave) }
+                    if (onSave != null) item { ActionChip(Icons.AutoMirrored.Filled.PlaylistAdd, "Save", onSave) }
                 }
                 item { ActionChip(Icons.Filled.Download, "Download", onDownload) }
                 item { ActionChip(Icons.Filled.Info, "Info", onInfo) }

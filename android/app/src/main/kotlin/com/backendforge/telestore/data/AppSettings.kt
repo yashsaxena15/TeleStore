@@ -88,6 +88,11 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit().putString(KEY_UPDATE_CHANNEL, value.wire).apply()
 
     /** When the app last looked for an update (it checks at most once a day by itself). */
+    /** Photo backup moved to TeleStore - Photos: 0 nothing to say, 1 still to tell the person, 2 told. */
+    var backupMoveNotice: Int
+        get() = prefs.getInt("backup_move_notice", 0)
+        set(value) = prefs.edit().putInt("backup_move_notice", value).apply()
+
     var lastUpdateCheck: Long
         get() = prefs.getLong(KEY_UPDATE_CHECK, 0)
         set(value) = prefs.edit().putLong(KEY_UPDATE_CHECK, value).apply()

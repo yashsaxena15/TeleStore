@@ -21,6 +21,26 @@ android {
         versionName = System.getenv("VERSION_NAME") ?: "0.1.0"
     }
 
+    // Three apps from the same code: TeleStore (files), TeleStore - Photos and TeleStore - Music.
+    // Each has its own icon, name and screens (AppKind), and installs and updates on its own.
+    flavorDimensions += "app"
+    productFlavors {
+        create("files") {
+            dimension = "app"
+            buildConfigField("String", "APP_KIND", "\"FILES\"")
+        }
+        create("photos") {
+            dimension = "app"
+            applicationIdSuffix = ".photos"
+            buildConfigField("String", "APP_KIND", "\"PHOTOS\"")
+        }
+        create("music") {
+            dimension = "app"
+            applicationIdSuffix = ".music"
+            buildConfigField("String", "APP_KIND", "\"MUSIC\"")
+        }
+    }
+
     signingConfigs {
         create("release") {
             if (keystorePath != null) {
@@ -46,6 +66,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

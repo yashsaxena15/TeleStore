@@ -54,6 +54,8 @@ class UpdateChecker(
     private val http: OkHttpClient,
     private val stableUrl: String = "https://api.github.com/repos/yashsaxena15/TeleStore/releases/latest",
     private val betaUrl: String = "https://api.github.com/repos/yashsaxena15/TeleStore/releases/tags/android-latest",
+    /** Which app's APK to follow: "TeleStore-", "TeleStore-Photos-" or "TeleStore-Music-" (each release has all three). */
+    private val apkPrefix: String = DEFAULT_PREFIX,
 ) {
     /** The newest release on [channel] (Beta: the newer of the beta and the stable release). */
     suspend fun latest(channel: UpdateChannel = UpdateChannel.STABLE): AppRelease? = withContext(Dispatchers.IO) {
@@ -69,7 +71,7 @@ class UpdateChecker(
         } catch (e: IOException) {
             throw NetworkException("Couldn't reach GitHub to look for updates.", e)
         } ?: return null
-        return parse(text)
+        return parse(text, apkPrefix)
     }
 
     /** The newer release, or null when [installedBuild] is already the newest on [channel]. */
@@ -78,19 +80,24 @@ class UpdateChecker(
 
     companion object {
         private val BUILD = Regex("""Build (\d+)""")
-        private val VERSION = Regex("""TeleStore-([\w.\-]+)\.apk""")
+        const val DEFAULT_PREFIX = "TeleStore-"
 
-        fun parse(json: String): AppRelease? {
+        /** This app's APK in a release: "<prefix><version>.apk", the version starting with a digit. */
+        fun versionOf(name: String, apkPrefix: String): String? =
+            name.removePrefix(apkPrefix).takeIf { name.startsWith(apkPrefix) && name.endsWith(".apk") && it.firstOrNull()?.isDigit() == true }
+                ?.removeSuffix(".apk")
+
+        fun parse(json: String, apkPrefix: String = DEFAULT_PREFIX): AppRelease? {
             val root = runCatching { TeleStoreApi.json.parseToJsonElement(json).jsonObject }.getOrNull() ?: return null
             val body = root["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val build = BUILD.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: return null
             val apk = root["assets"]?.jsonArray?.map { it.jsonObject }
-                ?.firstOrNull { (it["name"]?.jsonPrimitive?.contentOrNull ?: "").endsWith(".apk") } ?: return null
+                ?.firstOrNull { versionOf(it.str("name"), apkPrefix) != null } ?: return null
             val name = apk.str("name")
             val url = apk.str("browser_download_url").ifEmpty { return null }
             return AppRelease(
                 build = build,
-                version = VERSION.find(name)?.groupValues?.get(1) ?: "build $build",
+                version = versionOf(name, apkPrefix) ?: "build $build",
                 apkUrl = url,
                 pageUrl = root.str("html_url"),
             )

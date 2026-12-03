@@ -23,6 +23,20 @@ class AccountTest {
     }
 
     @Test
+    fun `each app picks its own apk from a release with all three`() {
+        val three = """{"body":"Build 40","assets":[
+            {"name":"TeleStore-Music-1.0.40.apk","browser_download_url":"https://x/m.apk"},
+            {"name":"TeleStore-Photos-1.0.40.apk","browser_download_url":"https://x/p.apk"},
+            {"name":"TeleStore-1.0.40.apk","browser_download_url":"https://x/t.apk"}]}"""
+        assertEquals("https://x/t.apk", UpdateChecker.parse(three)!!.apkUrl)
+        assertEquals("1.0.40", UpdateChecker.parse(three)!!.version)
+        assertEquals("https://x/p.apk", UpdateChecker.parse(three, "TeleStore-Photos-")!!.apkUrl)
+        assertEquals("https://x/m.apk", UpdateChecker.parse(three, "TeleStore-Music-")!!.apkUrl)
+        // An older release with only TeleStore's APK: nothing for Photos
+        assertNull(UpdateChecker.parse(release, "TeleStore-Photos-"))
+    }
+
+    @Test
     fun `a release without a build number or apk is ignored`() {
         assertNull(UpdateChecker.parse("""{"body":"no number","assets":[{"name":"a.apk","browser_download_url":"u"}]}"""))
         assertNull(UpdateChecker.parse("""{"body":"Build 3","assets":[]}"""))

@@ -28,7 +28,7 @@ class AppContainer(val context: Context) {
     val appLock = com.backendforge.telestore.security.AppLock(settings)
     val watchHistory = WatchHistory(context.applicationContext)
     /** Looks for new APKs on GitHub, with its own client: the sign-in token must never go there. */
-    val updates = UpdateChecker(TeleStoreApi.defaultClient())
+    val updates = UpdateChecker(TeleStoreApi.defaultClient(), apkPrefix = AppKind.current.apkPrefix)
 
     /** Lyrics for the song playing; LRCLIB gets its own client too (no token). */
     private val webClient = TeleStoreApi.defaultClient()
@@ -189,7 +189,7 @@ class AppContainer(val context: Context) {
             is com.backendforge.telestore.telegram.TgState.Ready -> return
             null -> throw com.backendforge.telestore.core.NetworkException("Waiting for Telegram to connect…")
             else -> throw com.backendforge.telestore.core.ApiException(
-                0, "Telegram isn't signed in on this phone. Open TeleStore and sign in to Telegram.",
+                0, "Telegram isn't signed in on this phone. Open ${AppKind.current.title} and sign in to Telegram.",
             )
         }
     }

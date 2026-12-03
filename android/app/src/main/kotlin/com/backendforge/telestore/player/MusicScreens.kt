@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Bedtime
@@ -158,7 +159,16 @@ private enum class MusicSheet { QUEUE, LYRICS, SPEED, SLEEP }
 /** YouTube Music-style Now Playing: the album art's colour behind everything, lyrics a tap away. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun NowPlayingScreen(state: MusicState, controller: MusicController, container: AppContainer, onClose: () -> Unit) {
+fun NowPlayingScreen(
+    state: MusicState,
+    controller: MusicController,
+    container: AppContainer,
+    onClose: () -> Unit,
+    /** False in TeleStore: playlists live in TeleStore - Music. */
+    playlists: Boolean = true,
+    /** TeleStore's simple player: "Open in TeleStore - Music" (or "Get…") and what it does. */
+    openInApp: Pair<String, () -> Unit>? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -274,7 +284,8 @@ fun NowPlayingScreen(state: MusicState, controller: MusicController, container: 
                 }
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
-                    if (item?.fromShare != true) item { Chip(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist", onGround) { item?.let { container.playlists.requestAdd(listOf(it)) } } }
+                    openInApp?.let { (label, open) -> item { Chip(Icons.AutoMirrored.Filled.OpenInNew, label, onGround) { open() } } }
+                    if (playlists && item?.fromShare != true) item { Chip(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist", onGround) { item?.let { container.playlists.requestAdd(listOf(it)) } } }
                     item { Chip(Icons.Filled.Download, "Download", onGround) { item?.let { container.transfers.download(it); message = "Downloading ${it.name}. See Transfers." } } }
                     item { Chip(Icons.Filled.Lyrics, "Lyrics", onGround) { sheet = MusicSheet.LYRICS } }
                     item { Chip(Icons.Filled.Bedtime, state.sleepLabel ?: "Sleep timer", onGround) { sheet = MusicSheet.SLEEP } }

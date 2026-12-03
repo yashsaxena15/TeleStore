@@ -146,8 +146,10 @@ fun PhotoViewerScreen(
     onBack: () -> Unit,
     /** A downloaded copy on the phone, shown instead of fetching it again. */
     offlineCopy: (FileItem) -> Uri? = { null },
-    /** The editor (crop and adjust a photo, trim a video); it saves a copy. */
-    onEdit: (PhotoSource) -> Unit = {},
+    /** The editor (crop and adjust a photo, trim a video); it saves a copy. Null: no editor (TeleStore's simple viewer). */
+    onEdit: ((PhotoSource) -> Unit)? = {},
+    /** TeleStore's simple viewer: "Open in TeleStore - Photos" (or "Get…") and what it does. */
+    openInApp: Pair<String, () -> Unit>? = null,
 ) = PhotosTheme {
     // Trashed or deleted photos leave the viewer; star and archive changes show straight away
     var list by remember { mutableStateOf(photos) }
@@ -303,6 +305,9 @@ fun PhotoViewerScreen(
                     val line = PhotoHeadings.viewerLine(current.takenAtMillis, current.place)
                     if (line.isNotEmpty()) Text(line, color = Color(0xFFD6D6DC), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                openInApp?.let { (label, open) ->
+                    IconButton(onClick = open) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = label, tint = Color.White) }
+                }
                 val starred = current.item?.starred == true
                 // Someone else's shared photo: view, share and download only
                 if (current.item?.fromShare != true) IconButton(onClick = {
@@ -355,7 +360,7 @@ fun PhotoViewerScreen(
             ) {
                 BarAction(Icons.Outlined.Share, "Share") { share(current) }
                 if (current.item?.fromShare != true) {
-                    BarAction(Icons.Outlined.Tune, "Edit") { onEdit(current) }
+                    onEdit?.let { edit -> BarAction(Icons.Outlined.Tune, "Edit") { edit(current) } }
                     BarAction(Icons.Filled.Add, "Add to") { if (current.item != null) addTo = current else toast("Back this up first: it's only on this phone.") }
                     BarAction(Icons.Outlined.Delete, "Trash") { trash(current) }
                 }

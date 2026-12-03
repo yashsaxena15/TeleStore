@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TeleStore - Photos (themed) launcher icon: a photo with TeleStore's paper plane -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillType="evenOdd" android:pathData="M37,40 L65,40 Q72,40 72,47 L72,69 Q72,76 65,76 L37,76 Q30,76 30,69 L30,47 Q30,40 37,40 Z M56,51 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0 M34,72 L45,56 L53,66 L58,60 L68,72 Z" android:fillColor="#FFFFFFFF" />
+    <group android:scaleX="0.13" android:scaleY="0.13" android:translateX="10" android:translateY="-0.5">
+        <path android:pathData="M515 245 L408 296 L438 307 L497 263Z M515 245 L497 264 L452 317 L449 347 L468 327 L492 339Z" android:fillColor="#FFFFFFFF" />
+    </group>
+</vector>

@@ -45,7 +45,7 @@ fun LockScreen(lock: AppLock, activity: FragmentActivity) {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(32.dp)) {
             Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
-            Text("TeleStore is locked", style = MaterialTheme.typography.titleLarge)
+            Text("${com.backendforge.telestore.data.AppKind.current.title} is locked", style = MaterialTheme.typography.titleLarge)
             message?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center) }
             Button(onClick = { message = null; lock.prompt(activity) { message = it } }) {
                 Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))

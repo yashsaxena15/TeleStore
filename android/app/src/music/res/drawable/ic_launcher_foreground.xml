@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TeleStore - Music launcher icon: a music note with TeleStore's paper plane -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M50,58 m-20,0 a20,20 0 1,0 40,0 a20,20 0 1,0 -40,0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="38" android:endX="0" android:endY="78" android:startColor="#8E5CFF" android:endColor="#C24DFF" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M38,64 a4,3 0 1,0 8,0 a4,3 0 1,0 -8,0 Z" android:fillColor="#FFFFFFFF" />
+    <path android:pathData="M49,61 a4,3 0 1,0 8,0 a4,3 0 1,0 -8,0 Z" android:fillColor="#FFFFFFFF" />
+    <path android:pathData="M44.5,64 L46.5,64 L46.5,49 L44.5,49 Z" android:fillColor="#FFFFFFFF" />
+    <path android:pathData="M55.5,61 L57.5,61 L57.5,46 L55.5,46 Z" android:fillColor="#FFFFFFFF" />
+    <path android:pathData="M44.5,48 L57.5,44 L57.5,48.5 L44.5,52.5 Z" android:fillColor="#FFFFFFFF" />
+    <!-- TeleStore's paper plane, on a white badge -->
+    <path android:pathData="M70,38 m-11,0 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0" android:fillColor="#FFFFFFFF" />
+    <group android:scaleX="0.13" android:scaleY="0.13" android:translateX="10" android:translateY="-0.5">
+        <path android:pathData="M515 245 L408 296 L438 307 L497 263Z" android:fillColor="#45A9DD" />
+        <path android:pathData="M515 245 L497 264 L452 317 L449 347 L468 327 L492 339Z" android:fillColor="#2F8FC8" />
+        <path android:pathData="M452 317 L449 347 L468 327 L462 322Z" android:fillColor="#1F78B4" />
+    </group>
+</vector>
