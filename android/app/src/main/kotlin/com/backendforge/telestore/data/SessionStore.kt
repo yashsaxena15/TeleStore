@@ -43,17 +43,21 @@ class SessionStore(private val context: Context) {
      * Forgets the token but keeps the server address. [byUser]: the person signed out (Telegram on
      * this phone ends too); false when the server ended the sign-in (an expired token, a password
      * change, a server-wide sign-out): Telegram stays signed in for when the same account comes back.
-     * [tellOthers]: the person signing out here signs the other TeleStore apps out too (one sign-in
-     * for all three); false when another app told this one.
+     * [tellOthers]: the other TeleStore apps hear of it (false when one of them told this one). The
+     * person signing out signs out of all three; a sign-in the server ended ends in the apps that
+     * share that same sign-in, so none of them hands the dead one back.
      */
-    fun signedOut(byUser: Boolean = true, tellOthers: Boolean = byUser) {
+    fun signedOut(byUser: Boolean = true, tellOthers: Boolean = true) {
+        val token = _state.value?.token
         val edit = prefs.edit().remove(KEY_TOKEN).remove(KEY_USER)
         val who = _state.value?.username ?: prefs.getString(KEY_USER, null)
         if (byUser || who == null) edit.remove(KEY_ENDED_BY_SERVER) else edit.putString(KEY_ENDED_BY_SERVER, who)
         edit.apply()
         endedByUser = byUser
         _state.value = null
-        if (tellOthers) Thread { SiblingSessions.signOutOthers(context) }.start()
+        if (tellOthers) Thread {
+            if (byUser) SiblingSessions.signOutOthers(context) else token?.let { SiblingSessions.tokenEnded(context, it) }
+        }.start()
     }
 
     /** How the last sign-in ended (see [signedOut]). */

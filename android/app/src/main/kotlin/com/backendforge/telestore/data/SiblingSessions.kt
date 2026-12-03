@@ -18,6 +18,7 @@ import com.backendforge.telestore.TeleStoreApplication
 object SiblingSessions {
     const val GET_SESSION = "get_session"
     const val SIGNED_OUT = "signed_out"
+    const val TOKEN_ENDED = "token_ended"
     const val GET_BACKUP = "get_backup"
     const val KEY_SERVER = "server"
     const val KEY_USER = "username"
@@ -42,15 +43,20 @@ object SiblingSessions {
         AppKind.current.others.forEach { ask(context, it, SIGNED_OUT) }
     }
 
+    /** The server ended [token]: the apps using that same sign-in drop it too. Blocking: call off the main thread. */
+    fun tokenEnded(context: Context, token: String) {
+        AppKind.current.others.forEach { ask(context, it, TOKEN_ENDED, token) }
+    }
+
     /** The photo backup's settings from TeleStore (backup lives in TeleStore - Photos now). */
     fun backupSettingsFromFiles(context: Context): String? = ask(context, AppKind.FILES, GET_BACKUP)?.getString(KEY_SETTINGS)
 
-    private fun ask(context: Context, kind: AppKind, method: String): Bundle? = runCatching {
+    private fun ask(context: Context, kind: AppKind, method: String, arg: String? = null): Bundle? = runCatching {
         val authority = authority(kind)
         // Only an app signed like this one (not some other app using the same package name)
         val provider = context.packageManager.resolveContentProvider(authority, 0) ?: return null
         if (!AppKind.signatureMatches(context, provider.applicationInfo.uid)) return null
-        context.contentResolver.call(Uri.parse("content://$authority"), method, null, null)
+        context.contentResolver.call(Uri.parse("content://$authority"), method, arg, null)
     }.getOrNull()
 }
 
@@ -75,6 +81,12 @@ class SessionShareProvider : ContentProvider() {
                 // Same token: signed out there means signed out here (the main thread owns the session)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     if (container.session.state.value != null) container.session.signedOut(byUser = true, tellOthers = false)
+                }
+                Bundle()
+            }
+            SiblingSessions.TOKEN_ENDED -> {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (arg != null && container.session.state.value?.token == arg) container.session.signedOut(byUser = false, tellOthers = false)
                 }
                 Bundle()
             }
