@@ -35,7 +35,6 @@ export const Collections = ({ onBack, onOpen }) => {
         queryFn: async () => albumNames((await api.fetchFiles(PHOTOS_FOLDER, 1, 500)).files),
         staleTime: 60_000,
     });
-    const openTrash = () => window.dispatchEvent(new CustomEvent("changeCategory", { detail: { filter: "trash" } }));
     return (<div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
       <div className="flex items-center gap-2 px-2 sm:px-4 h-16">
         <button type="button" onClick={onBack} className="w-10 h-10 grid place-items-center rounded-full hover:bg-muted" aria-label="Back to Photos"><ArrowLeft className="w-5 h-5"/></button>
@@ -45,7 +44,7 @@ export const Collections = ({ onBack, onOpen }) => {
         <div className="grid grid-cols-3 gap-3">
           <Shortcut icon={Star} label="Favourites" onClick={() => onOpen({ kind: "starred" })}/>
           <Shortcut icon={Archive} label="Archive" onClick={() => onOpen({ kind: "archive" })}/>
-          <Shortcut icon={Trash2} label="Trash" onClick={openTrash}/>
+          <Shortcut icon={Trash2} label="Trash" onClick={() => onOpen({ kind: "trash" })}/>
         </div>
         <h2 className="text-xl mt-8 mb-3">Albums</h2>
         {albums.isLoading && <Loader2 className="w-5 h-5 animate-spin text-muted-foreground"/>}

@@ -5,12 +5,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
     Archive, ArchiveRestore, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Cloud, Download, Info, Loader2, MapPin, MoreVertical,
-    Pencil, Play, Plus, Printer, Share2, SlidersHorizontal, Star, Trash2, X,
+    Pencil, Play, Plus, Printer, RotateCcw, Share2, SlidersHorizontal, Star, Trash2, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { cn, formatBytes } from "@/lib/utils";
-import { isProtectedError } from "@/features/protection/protection";
 import { cameraLabel, mapsUrl } from "@/features/viewers/photoInfo";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -18,6 +17,102 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { detailsDate, exposureCells, fileChips, PHOTOS_FOLDER, timelineDate, viewerDay, viewerLine } from "./timeline";
 import { downloadItem, mediaUrl } from "./media";
+import { NO_ZOOM, panBy, toggleZoom, wheelFactor, zoomAt } from "./zoom";
+import { cachedPicture } from "@/features/explorer/Thumbnail";
+
+/**
+ * Smooth zoom for a photo or a playing video, like Google Photos: the wheel or a trackpad pinch
+ * zooms around the pointer, two fingers pinch on touch screens, a drag pans while zoomed and a
+ * double-click zooms in on that spot (or back out). [resetKey]: a new photo starts unzoomed.
+ */
+const ZoomPan = ({ resetKey, onZoomedChange, doubleClick = true, children }) => {
+    const box = useRef(null);
+    const [z, setZ] = useState(NO_ZOOM);
+    const [moving, setMoving] = useState(false);
+    const pointers = useRef(new Map());
+    const dragged = useRef(false);
+    useEffect(() => setZ(NO_ZOOM), [resetKey]);
+    const zoomed = z.scale > 1;
+    useEffect(() => onZoomedChange?.(zoomed), [zoomed, onZoomedChange]);
+
+    const local = (cx, cy) => {
+        const r = box.current.getBoundingClientRect();
+        return [cx - r.left - r.width / 2, cy - r.top - r.height / 2, r.width, r.height];
+    };
+    // The wheel needs a non-passive listener to stop the page from scrolling
+    useEffect(() => {
+        const el = box.current;
+        if (!el) return undefined;
+        const onWheel = (e) => {
+            e.preventDefault();
+            const [px, py, w, h] = local(e.clientX, e.clientY);
+            setZ((s) => zoomAt(s, wheelFactor(e.deltaY), px, py, w, h));
+        };
+        el.addEventListener("wheel", onWheel, { passive: false });
+        return () => el.removeEventListener("wheel", onWheel);
+    }, []);
+
+    const down = (e) => {
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        dragged.current = false;
+        if (pointers.current.size > 1 || zoomed) {
+            setMoving(true);
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+        }
+    };
+    const move = (e) => {
+        const prev = pointers.current.get(e.pointerId);
+        if (!prev) return;
+        const list = [...pointers.current.entries()];
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (list.length >= 2) {
+            // Two fingers: zoom by how far apart they moved, around their middle, and follow it
+            const [a, b] = list.map(([id, p]) => (id === e.pointerId ? prev : p));
+            const [a2, b2] = [...pointers.current.values()];
+            const before = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+            const after = Math.hypot(a2.x - b2.x, a2.y - b2.y) || 1;
+            const [px, py, w, h] = local((a2.x + b2.x) / 2, (a2.y + b2.y) / 2);
+            setZ((s) => panBy(zoomAt(s, after / before, px, py, w, h), (e.clientX - prev.x) / 2, (e.clientY - prev.y) / 2, w, h));
+            dragged.current = true;
+        } else if (zoomed) {
+            const [, , w, h] = local(e.clientX, e.clientY);
+            setZ((s) => panBy(s, e.clientX - prev.x, e.clientY - prev.y, w, h));
+            if (Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y) > 2) dragged.current = true;
+        }
+    };
+    const up = (e) => {
+        pointers.current.delete(e.pointerId);
+        if (pointers.current.size === 0) setMoving(false);
+    };
+
+    return (<div ref={box} className="absolute inset-0 overflow-hidden" style={{ touchAction: zoomed ? "none" : "pan-y" }}
+        onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+        // A drag is not a click (the click would hide the bars)
+        onClickCapture={(e) => { if (dragged.current) { e.stopPropagation(); dragged.current = false; } }}
+        onDoubleClick={doubleClick ? (e) => {
+            e.stopPropagation();
+            const [px, py, w, h] = local(e.clientX, e.clientY);
+            setZ((s) => toggleZoom(s, px, py, w, h));
+        } : undefined}>
+      <div className="w-full h-full grid place-items-center will-change-transform"
+          style={{ transform: `translate3d(${z.x}px, ${z.y}px, 0) scale(${z.scale})`, transition: moving ? "none" : "transform 220ms cubic-bezier(0.2, 0, 0, 1)" }}>
+        {children}
+      </div>
+    </div>);
+};
+
+/** A thin line at the bottom, only once loading has taken more than a second (no big spinner). */
+const SlowLoadingLine = () => {
+    const [slow, setSlow] = useState(false);
+    useEffect(() => {
+        const t = setTimeout(() => setSlow(true), 1000);
+        return () => clearTimeout(t);
+    }, []);
+    if (!slow) return null;
+    return (<div className="absolute inset-x-0 bottom-0 h-0.5 overflow-hidden" role="progressbar" aria-label="Loading">
+      <div className="h-full w-1/3 bg-white/80 animate-photos-loading"/>
+    </div>);
+};
 
 const BarButton = ({ icon: Icon, label, onClick }) => (<button type="button" onClick={onClick} className="w-20 py-1.5 grid justify-items-center gap-1.5 text-white rounded-xl hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
     <Icon className="w-6 h-6" aria-hidden="true"/>
@@ -213,19 +308,21 @@ const DetailsPanel = ({ item, onClose, onChanged }) => {
  * [items]: the timeline's photos and videos; [index]: where to start. [onChanged] gets the
  * updated item (or null with its id when it left: trashed or archived out of the list).
  */
-export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, onChanged, onEdit }) => {
+export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, onChanged, onEdit, inTrash = false }) => {
     const [items, setItems] = useState(initialItems);
     const [index, setIndex] = useState(startIndex);
     const [chrome, setChrome] = useState(true);
     const [details, setDetails] = useState(false);
     const [slideshow, setSlideshow] = useState(false);
     const [addTo, setAddTo] = useState(false);
-    const [zoom, setZoom] = useState(null);
+    const [zoomed, setZoomed] = useState(false);
+    // Which photo's full picture has loaded (until then its grid thumbnail shows)
+    const [loadedId, setLoadedId] = useState(null);
+    const [confirmForever, setConfirmForever] = useState(false);
     const current = items[Math.min(index, items.length - 1)];
     const touch = useRef(null);
 
     const go = useCallback((delta) => {
-        setZoom(null);
         setIndex((i) => Math.max(0, Math.min(items.length - 1, i + delta)));
     }, [items.length]);
     const replace = (next) => {
@@ -259,11 +356,27 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
         return () => clearTimeout(t);
     }, [slideshow, index, items.length, go]);
 
+    // Photos' own Favourites and Trash: Files' Starred and Trash stay as they are
     const star = async () => {
         try {
-            await api.toggleStar(current.id, !current.starred);
-            replace({ ...current, starred: !current.starred });
+            await api.setPhotoMeta(current.id, { favorite: !current.photoFavorite });
+            replace({ ...current, photoFavorite: !current.photoFavorite });
         } catch (e) { toast.error(e.message); }
+    };
+    const restore = async () => {
+        try {
+            await api.setPhotoMeta(current.id, { trashed: false });
+            toast.success("Restored");
+            remove(current);
+        } catch (e) { toast.error(e.message || "Couldn't restore it."); }
+    };
+    const deleteForever = async () => {
+        setConfirmForever(false);
+        try {
+            await api.setPhotoMeta(current.id, { removed: true });
+            toast.success("Deleted from Photos");
+            remove(current);
+        } catch (e) { toast.error(e.message || "Couldn't delete it."); }
     };
     const archive = async () => {
         try {
@@ -272,13 +385,13 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
             replace({ ...current, archived: !current.archived });
         } catch (e) { toast.error(e.message); }
     };
+    // Its file stays in Files, so protection from deletion doesn't apply
     const trash = async () => {
-        if (current.protected || current.protected_by) return toast.error("This photo is protected from deletion.");
         try {
-            await api.trashFile(current.id);
+            await api.setPhotoMeta(current.id, { trashed: true });
             toast.success("Moved to Trash");
             remove(current);
-        } catch (e) { toast.error(isProtectedError(e) ? e.message : e.message || "Couldn't move it to Trash."); }
+        } catch (e) { toast.error(e.message || "Couldn't move it to Trash."); }
     };
     const toAlbum = async (name, path) => {
         setAddTo(false);
@@ -293,25 +406,29 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
     if (!current) return null;
     const isVideo = current.fileType === "video";
     const shown = chrome && !slideshow;
+    const placeholder = cachedPicture(current);
+    const loaded = loadedId === current.id;
 
     return (<div className="gphotos dark fixed inset-0 z-50 bg-black text-white select-none" role="dialog" aria-label={current.name}
-        onTouchStart={(e) => { touch.current = e.touches[0].clientX; }}
+        onTouchStart={(e) => { touch.current = e.touches.length === 1 ? e.touches[0].clientX : null; }}
         onTouchEnd={(e) => {
-            if (touch.current == null || zoom) return;
+            if (touch.current == null || zoomed) return;
             const dx = e.changedTouches[0].clientX - touch.current;
             if (Math.abs(dx) > 60) go(dx < 0 ? 1 : -1);
             touch.current = null;
         }}>
       <div className="absolute inset-0 grid place-items-center overflow-hidden" onClick={() => { if (slideshow) setSlideshow(false); else setChrome((v) => !v); }}>
-        {isVideo ? (<video key={current.id} src={mediaUrl(current)} controls autoPlay playsInline className="max-w-full max-h-full" onClick={(e) => e.stopPropagation()}/>)
-            : (<img key={current.id} src={mediaUrl(current)} alt={current.photoCaption || current.name} draggable={false}
-                onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    const r = e.currentTarget.getBoundingClientRect();
-                    setZoom((z) => (z ? null : { x: ((e.clientX - r.left) / r.width) * 100, y: ((e.clientY - r.top) / r.height) * 100 }));
-                }}
-                style={zoom ? { transform: "scale(2.5)", transformOrigin: `${zoom.x}% ${zoom.y}%` } : undefined}
-                className="max-w-full max-h-full object-contain transition-transform duration-200"/>)}
+        {isVideo ? (<ZoomPan resetKey={current.id} onZoomedChange={setZoomed} doubleClick={false}>
+            {/* Its still frame until it plays; the wheel or a pinch zooms the playing video */}
+            <video key={current.id} src={mediaUrl(current)} poster={placeholder || undefined} controls autoPlay playsInline className="max-w-full max-h-full" onClick={(e) => e.stopPropagation()}/>
+          </ZoomPan>) : (<ZoomPan resetKey={current.id} onZoomedChange={setZoomed}>
+            {/* The grid's thumbnail at once, then the full photo fades in over it (no spinner) */}
+            {placeholder && !loaded && <img src={placeholder} alt="" aria-hidden="true" draggable={false} className="absolute inset-0 w-full h-full object-contain"/>}
+            <img key={current.id} src={mediaUrl(current)} alt={current.photoCaption || current.name} draggable={false}
+                onLoad={() => setLoadedId(current.id)}
+                className={cn("relative w-full h-full object-contain transition-opacity duration-300", loaded || !placeholder ? "opacity-100" : "opacity-0")}/>
+          </ZoomPan>)}
+        {!isVideo && !loaded && <SlowLoadingLine key={current.id}/>}
       </div>
 
       {shown && index > 0 && <button type="button" onClick={() => go(-1)} className="hidden sm:grid absolute left-3 top-1/2 -translate-y-1/2 w-12 h-12 place-items-center rounded-full bg-black/40 hover:bg-black/60" aria-label="Previous"><ChevronLeft className="w-7 h-7"/></button>}
@@ -323,9 +440,9 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
           <span className="flex items-center text-xl">{viewerDay(date) || current.name}<ChevronRight className="w-5 h-5"/></span>
           <span className="text-sm text-white/80 truncate max-w-full">{viewerLine(date, current.place)}</span>
         </button>
-        <button type="button" onClick={star} className="w-11 h-11 grid place-items-center rounded-full hover:bg-white/10" aria-label={current.starred ? "Remove from Favourites" : "Add to Favourites"} aria-pressed={current.starred}>
-          <Star className={cn("w-6 h-6", current.starred && "fill-white")}/>
-        </button>
+        {!inTrash && (<button type="button" onClick={star} className="w-11 h-11 grid place-items-center rounded-full hover:bg-white/10" aria-label={current.photoFavorite ? "Remove from Favourites" : "Add to Favourites"} aria-pressed={current.photoFavorite}>
+            <Star className={cn("w-6 h-6", current.photoFavorite && "fill-white")}/>
+          </button>)}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className="w-11 h-11 grid place-items-center rounded-full hover:bg-white/10" aria-label="More"><MoreVertical className="w-6 h-6"/></button>
@@ -342,13 +459,28 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
       </div>
 
       <div className={cn("absolute inset-x-0 bottom-0 flex justify-around pt-8 pb-4 bg-gradient-to-t from-black/80 to-transparent transition-opacity", shown && !isVideo ? "opacity-100" : shown ? "opacity-100 pointer-events-none [&>*]:pointer-events-auto" : "opacity-0 pointer-events-none")}>
-        <BarButton icon={Share2} label="Share" onClick={() => sharePhoto(current)}/>
-        <BarButton icon={SlidersHorizontal} label="Edit" onClick={() => (isVideo ? toast.info("Trim videos in the TeleStore Android app.") : onEdit?.(current))}/>
-        <BarButton icon={Plus} label="Add to" onClick={() => setAddTo(true)}/>
-        <BarButton icon={Trash2} label="Trash" onClick={trash}/>
+        {inTrash ? (<>
+            <BarButton icon={RotateCcw} label="Restore" onClick={restore}/>
+            <BarButton icon={Trash2} label="Delete" onClick={() => setConfirmForever(true)}/>
+          </>) : (<>
+            <BarButton icon={Share2} label="Share" onClick={() => sharePhoto(current)}/>
+            <BarButton icon={SlidersHorizontal} label="Edit" onClick={() => (isVideo ? toast.info("Trim videos in the TeleStore Android app.") : onEdit?.(current))}/>
+            <BarButton icon={Plus} label="Add to" onClick={() => setAddTo(true)}/>
+            <BarButton icon={Trash2} label="Trash" onClick={trash}/>
+          </>)}
       </div>
+      <Dialog open={confirmForever} onOpenChange={setConfirmForever}>
+        <DialogContent className="gphotos sm:max-w-md">
+          <DialogHeader><DialogTitle>Delete forever from Photos?</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">It leaves Photos for good. Its file stays in Files.</p>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setConfirmForever(false)}>Cancel</Button>
+            <Button type="button" variant="destructive" onClick={deleteForever}>Delete forever</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {details && <DetailsPanel item={current} onClose={() => setDetails(false)} onChanged={replace}/>}
-      <AddToDialog open={addTo} onOpenChange={setAddTo} starred={current.starred} onFavourite={() => { setAddTo(false); star(); }} onAlbum={toAlbum}/>
+      <AddToDialog open={addTo} onOpenChange={setAddTo} starred={current.photoFavorite} onFavourite={() => { setAddTo(false); star(); }} onAlbum={toAlbum}/>
     </div>);
 };
