@@ -60,6 +60,19 @@ class BackupStore(context: Context) {
         write("status.json", _status.value)
     }
 
+    /** True once backup was set up in this app (its settings were saved at least once). */
+    val everSetUp: Boolean get() = File(dir, "settings.json").exists()
+
+    /** The settings as JSON, handed to TeleStore - Photos when backup moves there. */
+    fun settingsJson(): String = json.encodeToString(_settings.value)
+
+    /** Takes over settings handed over by another TeleStore app; false when they can't be read. */
+    fun adopt(settingsJson: String): Boolean {
+        val adopted = runCatching { json.decodeFromString<BackupSettings>(settingsJson) }.getOrNull() ?: return false
+        update { adopted }
+        return true
+    }
+
     @Synchronized
     fun isBackedUp(key: String) = key in done
 

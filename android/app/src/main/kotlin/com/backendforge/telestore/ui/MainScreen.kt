@@ -55,6 +55,10 @@ import com.backendforge.telestore.ui.photos.CustomizeAppsScreen
 import com.backendforge.telestore.ui.photos.PhotosViewModel
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PhotoAlbum
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import com.backendforge.telestore.data.AppKind
 import com.backendforge.telestore.ui.home.HomeScreen
 import com.backendforge.telestore.ui.home.HomeShortcut
 import com.backendforge.telestore.ui.home.HomeViewModel
@@ -157,12 +161,33 @@ private const val ROUTE_VAULT = "vault"
 private const val ROUTE_DOCUMENT = "document"
 private const val ROUTE_ARCHIVE = "archive"
 
+private const val ROUTE_ALBUMS = "photos_albums"
+private const val ROUTE_SONGS = "music_songs"
+
 private enum class MainTab(val title: String, val icon: ImageVector, val graphRoute: String) {
     HOME("Home", Icons.Default.Home, "home_graph"),
     PHOTOS("Photos", Icons.Default.PhotoLibrary, "photos_graph"),
+    ALBUMS("Albums", Icons.Default.PhotoAlbum, ROUTE_ALBUMS),
+    SONGS("Songs", Icons.Default.MusicNote, ROUTE_SONGS),
+    PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.QueueMusic, ROUTE_PLAYLISTS),
     FILES("Files", Icons.Default.Folder, "files_graph"),
     TRANSFERS("Transfers", Icons.Default.SwapVert, "transfers"),
-    MORE("More", Icons.Default.MoreHoriz, "more_graph"),
+    MORE("More", Icons.Default.MoreHoriz, "more_graph");
+
+    /** Music calls its folders "Folders" (they're your TeleStore folders, for finding songs). */
+    fun label(kind: AppKind) = if (this == FILES && kind == AppKind.MUSIC) "Folders" else title
+
+    companion object {
+        /** Each app's tabs: TeleStore has no Photos (TeleStore - Photos) and no playlists (TeleStore - Music). */
+        fun of(kind: AppKind): List<MainTab> = when (kind) {
+            AppKind.FILES -> listOf(HOME, FILES, TRANSFERS, MORE)
+            AppKind.PHOTOS -> listOf(PHOTOS, ALBUMS, MORE)
+            AppKind.MUSIC -> listOf(SONGS, PLAYLISTS, FILES, MORE)
+        }
+
+        /** Where each app opens. */
+        fun start(kind: AppKind): MainTab = of(kind).first()
+    }
 }
 
 @Composable
@@ -176,7 +201,12 @@ fun MainScreen(
     val currentRoute = navBackStackEntry?.destination?.route ?: ""
     val currentPathArg = navBackStackEntry?.arguments?.getString("path")
 
+    val kind = AppKind.current
+    val tabs = MainTab.of(kind)
     val routeTab = when {
+        currentRoute == ROUTE_ALBUMS && kind == AppKind.PHOTOS -> MainTab.ALBUMS
+        currentRoute == ROUTE_SONGS -> MainTab.SONGS
+        currentRoute == ROUTE_PLAYLISTS && kind == AppKind.MUSIC -> MainTab.PLAYLISTS
         currentRoute.startsWith("home_") -> MainTab.HOME
         currentRoute.startsWith("photos_") -> MainTab.PHOTOS
         currentRoute.startsWith("files_") -> MainTab.FILES
@@ -185,7 +215,7 @@ fun MainScreen(
         else -> null
     }
     // Screens any tab can open (Playlists, Notifications, Vault…) keep the tab they were opened from lit
-    var lastTab by remember { mutableStateOf(MainTab.HOME) }
+    var lastTab by remember { mutableStateOf(MainTab.start(kind)) }
     SideEffect { if (routeTab != null) lastTab = routeTab }
     val selectedTab = routeTab ?: lastTab
 
@@ -196,6 +226,9 @@ fun MainScreen(
     val musicState by music.state.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    // Playlists live in TeleStore - Music: TeleStore's lists and players don't offer "Add to playlist"
+    val addToPlaylist: ((List<FileItem>) -> Unit)? =
+        if (kind == AppKind.FILES) null else { items -> container.playlists.requestAdd(items) }
 
     // Share to another app, or open in one (fetches the file first)
     val elsewhere = rememberOpenElsewhere(container)
@@ -472,9 +505,11 @@ fun MainScreen(
     // Back handling: leaving on root tabs
     val activity = LocalContext.current as? ComponentActivity
     val isAtTabRoot = when {
-        currentRoute == "home_root" || currentRoute == "photos_root" -> true
+        currentRoute == "home_root" || currentRoute == "photos_root" || currentRoute == ROUTE_SONGS -> true
+        currentRoute == ROUTE_PLAYLISTS -> kind == AppKind.MUSIC
         currentRoute.startsWith("files_folder") -> currentPathArg == TeleStoreApi.HOME
-        currentRoute == "transfers" -> true
+        // Photos and Music open Transfers from More: back goes back there
+        currentRoute == "transfers" -> kind == AppKind.FILES
         currentRoute == "more_root" -> true
         else -> false
     }
@@ -489,7 +524,7 @@ fun MainScreen(
     LaunchedEffect(Unit) {
         val report = CrashReporter.takePending(context) ?: return@LaunchedEffect
         val sent = runCatching { container.api().reportCrash(report, AppVersion.of(context).name, CrashReporter.device()) }.isSuccess
-        transferMessage = if (sent) "TeleStore closed unexpectedly last time. The details were sent so it can be fixed." else null
+        transferMessage = if (sent) "${kind.title} closed unexpectedly last time. The details were sent so it can be fixed." else null
     }
 
     // Once a day, look for a newer APK on GitHub and offer it
@@ -510,9 +545,35 @@ fun MainScreen(
         AlertDialog(
             onDismissRequest = { update = null },
             title = { Text("Update available") },
-            text = { Text("TeleStore ${release.version} is ready. Download it, then open the file to install it over this version.") },
+            text = { Text("${kind.title} ${release.version} is ready. Download it, then open the file to install it over this version.") },
             confirmButton = { TextButton(onClick = { openInBrowser(context, release.apkUrl); update = null }) { Text("Download") } },
             dismissButton = { TextButton(onClick = { update = null }) { Text("Later") } },
+        )
+    }
+    // Photo backup was on here: it lives in TeleStore - Photos now (said once)
+    var backupMoved by remember { mutableStateOf(kind == AppKind.FILES && container.settings.backupMoveNotice == 1) }
+    if (backupMoved) {
+        val photosInstalled = remember { AppKind.PHOTOS.isInstalled(context) }
+        fun told() {
+            container.settings.backupMoveNotice = 2
+            backupMoved = false
+        }
+        AlertDialog(
+            onDismissRequest = ::told,
+            title = { Text("Photo backup has moved") },
+            text = {
+                Text(
+                    "Photos, albums and phone backup are now in their own app, TeleStore - Photos. " +
+                        "It carries on backing up with the same albums and folder, so nothing is uploaded twice.\n\n" +
+                        "Backup is paused here until TeleStore - Photos takes over.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { told(); AppKind.PHOTOS.open(context, "backup") }) {
+                    Text(if (photosInstalled) "Open TeleStore - Photos" else "Get TeleStore - Photos")
+                }
+            },
+            dismissButton = { TextButton(onClick = ::told) { Text("OK") } },
         )
     }
     val snackbar = remember { SnackbarHostState() }
@@ -541,7 +602,7 @@ fun MainScreen(
         when (action) {
             "upload" -> upload(TeleStoreApi.HOME)
             "link" -> navController.navigate("add_link")
-            "photos" -> navigateToTab(MainTab.PHOTOS)
+            "photos" -> AppKind.PHOTOS.open(context)
             "search" -> navController.navigate("search")
         }
     }
@@ -554,8 +615,9 @@ fun MainScreen(
             "transfers" -> navigateToTab(MainTab.TRANSFERS)
             "folder", "file" -> t.path?.let { navigateToFolder("files", it) } ?: navigateToTab(MainTab.FILES)
             "offline" -> navController.navigate(ROUTE_OFFLINE)
-            "playlists" -> navController.navigate(ROUTE_PLAYLISTS)
-            "backup" -> navController.navigate("photos_backup")
+            // Playlists and backup have their own apps (TeleStore - Music, TeleStore - Photos)
+            "playlists" -> if (kind == AppKind.MUSIC) navigateToTab(MainTab.PLAYLISTS) else AppKind.MUSIC.open(context, "playlists")
+            "backup" -> if (kind == AppKind.PHOTOS) navController.navigate("photos_backup") else AppKind.PHOTOS.open(context, "backup")
             "settings" -> navController.navigate("settings_account")
             "shared" -> t.shareId?.let { navController.navigate("shared/${Uri.encode(it)}") } ?: navController.navigate("shared_with_me")
             else -> navController.navigate(ROUTE_NOTIFICATIONS) { launchSingleTop = true }
@@ -566,7 +628,7 @@ fun MainScreen(
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { container.refreshFeatures() }
     }
     // While the app is on screen, new server notifications show within 30 seconds
-    LaunchedEffect(session.token) {
+    if (kind == AppKind.FILES) LaunchedEffect(session.token) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 runCatching { Checks.notifications(container) }
@@ -615,13 +677,13 @@ fun MainScreen(
                 video?.let { vm -> VideoMiniPlayer(vm, onOpen = { navController.navigate(ROUTE_VIDEO) { launchSingleTop = true } }, onClose = videos::close) }
                 if (musicState.hasMedia) MiniPlayer(musicState, music, onOpen = { navController.navigate(ROUTE_NOW_PLAYING) })
                 if (!isSearch && !wide) NavigationBar {
-                    MainTab.entries.forEach { tab ->
+                    tabs.forEach { tab ->
                         val isSelected = selectedTab == tab
                         NavigationBarItem(
                             selected = isSelected,
                             onClick = { navigateToTab(tab) },
-                            icon = { Icon(tab.icon, contentDescription = tab.title) },
-                            label = { Text(tab.title) },
+                            icon = { Icon(tab.icon, contentDescription = tab.label(kind)) },
+                            label = { Text(tab.label(kind)) },
                         )
                     }
                 }
@@ -636,19 +698,19 @@ fun MainScreen(
             // Tablets and landscape: the tabs move to a rail on the left
             if (wide && !isPlayer && !isSearch) {
                 NavigationRail {
-                    MainTab.entries.forEach { tab ->
+                    tabs.forEach { tab ->
                         NavigationRailItem(
                             selected = selectedTab == tab,
                             onClick = { navigateToTab(tab) },
-                            icon = { Icon(tab.icon, contentDescription = tab.title) },
-                            label = { Text(tab.title) },
+                            icon = { Icon(tab.icon, contentDescription = tab.label(kind)) },
+                            label = { Text(tab.label(kind)) },
                         )
                     }
                 }
             }
             NavHost(
                 navController = navController,
-                startDestination = "home_graph",
+                startDestination = MainTab.start(kind).graphRoute,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             ) {
                 navigation(startDestination = "home_root", route = "home_graph") {
@@ -664,7 +726,6 @@ fun MainScreen(
                             onKind = { navController.navigate("home_kind/${it.name}") },
                             onShortcut = { shortcut ->
                                 when (shortcut) {
-                                    HomeShortcut.PLAYLISTS -> navController.navigate(ROUTE_PLAYLISTS)
                                     HomeShortcut.STARRED -> navigateToFolder("home", "starred")
                                     HomeShortcut.RECENT -> navigateToFolder("home", "all")
                                     HomeShortcut.TRASH -> navigateToFolder("home", "trash")
@@ -698,7 +759,7 @@ fun MainScreen(
                         val path = backStackEntry.arguments?.getString("path") ?: TeleStoreApi.HOME
                         val vm: FolderViewModel = viewModel(key = "home-$path-${session.token}") { FolderViewModel(container, initialPath = path) }
                         FolderScreen(
-                            onAddToPlaylist = { container.playlists.requestAdd(it) },
+                            onAddToPlaylist = addToPlaylist,
                             canArchive = features.archives,
                             vm = vm,
                             api = container.api(),
@@ -740,7 +801,7 @@ fun MainScreen(
                             onBackup = { navController.navigate("photos_backup") },
                             onNotifications = { navController.navigate(ROUTE_NOTIFICATIONS) },
                             onOpenFolder = { navigateToFolder("photos", it) },
-                            onOpenFiles = { navigateToTab(MainTab.FILES) },
+                            onOpenFiles = { if (kind == AppKind.FILES) navigateToTab(MainTab.FILES) else AppKind.FILES.open(context) },
                             onPhotosView = { navController.navigate("photos_view") },
                         )
                     }
@@ -749,7 +810,7 @@ fun MainScreen(
                     }
                     composable("photos_apps") { PhotosTheme { CustomizeAppsScreen(container, onBack = { navController.popBackStack() }) } }
                     composable("photos_backup") { PhotosTheme { BackupScreen(container, onBack = { navController.popBackStack() }) } }
-                    composable("photos_albums") {
+                    composable(ROUTE_ALBUMS) {
                         PhotosTheme {
                             CollectionsScreen(
                                 container,
@@ -769,7 +830,7 @@ fun MainScreen(
                         val path = backStackEntry.arguments?.getString("path") ?: TeleStoreApi.HOME
                         val vm: FolderViewModel = viewModel(key = "photos-$path-${session.token}") { FolderViewModel(container, initialPath = path) }
                         FolderScreen(
-                            onAddToPlaylist = { container.playlists.requestAdd(it) },
+                            onAddToPlaylist = addToPlaylist,
                             canArchive = features.archives,
                             vm = vm,
                             api = container.api(),
@@ -799,7 +860,7 @@ fun MainScreen(
                         val path = backStackEntry.arguments?.getString("path") ?: TeleStoreApi.HOME
                         val vm: FolderViewModel = viewModel(key = "files-$path-${session.token}") { FolderViewModel(container, initialPath = path) }
                         FolderScreen(
-                            onAddToPlaylist = { container.playlists.requestAdd(it) },
+                            onAddToPlaylist = addToPlaylist,
                             canArchive = features.archives,
                             vm = vm,
                             api = container.api(),
@@ -820,6 +881,12 @@ fun MainScreen(
                             onOpenWith = elsewhere::openWith,
                         )
                     }
+                }
+
+                // TeleStore - Music opens on all your songs
+                composable(ROUTE_SONGS) {
+                    val vm: KindViewModel = viewModel(key = "songs-${session.token}") { KindViewModel(container, FileKind.AUDIO) }
+                    KindScreen(vm, container, onBack = null, onOpenFile = ::openFile)
                 }
 
                 composable("transfers") {
@@ -856,8 +923,8 @@ fun MainScreen(
                             onNavigateTrash = { navigateToFolder("more", "trash") },
                             onNavigateInbox = { navigateToFolder("more", "inbox") },
                             onNavigateStarred = { navigateToFolder("more", "starred") },
-                            onNavigatePlaylists = { navController.navigate(ROUTE_PLAYLISTS) },
                             onNavigateNotifications = { navController.navigate(ROUTE_NOTIFICATIONS) },
+                            onNavigateTransfers = { navController.navigate("transfers") },
                             onNavigateOffline = { navController.navigate(ROUTE_OFFLINE) },
                             onNavigateRecent = { navigateToFolder("more", "all") },
                             onNavigateVault = { navController.navigate(ROUTE_VAULT) },
@@ -886,7 +953,7 @@ fun MainScreen(
                             FolderViewModel(container, initialPath = path)
                         }
                         FolderScreen(
-                            onAddToPlaylist = { container.playlists.requestAdd(it) },
+                            onAddToPlaylist = addToPlaylist,
                             canArchive = features.archives,
                             vm = vm,
                             api = container.api(),
@@ -926,7 +993,7 @@ fun MainScreen(
                     if (vm == null) {
                         LaunchedEffect(Unit) { navController.popBackStack() }
                     } else {
-                        VideoScreen(vm, api = container.api(), onBack = { navController.popBackStack() }, onDownload = ::download, onSaveToPlaylist = { container.playlists.requestAdd(listOf(it)) })
+                        VideoScreen(vm, api = container.api(), onBack = { navController.popBackStack() }, onDownload = ::download, onSaveToPlaylist = addToPlaylist?.let { add -> { item: FileItem -> add(listOf(item)) } })
                     }
                 }
 
@@ -940,10 +1007,12 @@ fun MainScreen(
                         photos = container.playback.photos,
                         startIndex = container.playback.photoIndex,
                         container = container,
-                        onEdit = { source ->
+                        // TeleStore's viewer is the simple one: editing is in TeleStore - Photos
+                        onEdit = if (kind == AppKind.FILES) null else { source ->
                             container.playback.editing = source
                             navController.navigate("photo_edit")
                         },
+                        openInApp = if (kind == AppKind.FILES) appLink(context, AppKind.PHOTOS) else null,
                         onBack = { navController.popBackStack() },
                         offlineCopy = { container.transfers.store.offlineCopy(context, it.id) },
                     )
@@ -1022,12 +1091,22 @@ fun MainScreen(
                 }
 
                 composable(ROUTE_NOW_PLAYING, enterTransition = { PlayerMotion.open }, popExitTransition = { PlayerMotion.minimize }) {
-                    NowPlayingScreen(musicState, music, container, onClose = { navController.popBackStack() })
+                    NowPlayingScreen(
+                        musicState, music, container,
+                        onClose = { navController.popBackStack() },
+                        playlists = kind != AppKind.FILES,
+                        // TeleStore's player is the simple one: the library and playlists are in TeleStore - Music
+                        openInApp = if (kind == AppKind.FILES) appLink(context, AppKind.MUSIC) else null,
+                    )
                 }
             }
         }
     }
 }
+
+/** "Open in TeleStore - Photos" when it's installed, else "Get TeleStore - Photos" (its download page). */
+private fun appLink(context: android.content.Context, app: AppKind): Pair<String, () -> Unit> =
+    (if (app.isInstalled(context)) "Open in ${app.title}" else "Get ${app.title}") to { app.open(context); Unit }
 
 /**
  * Players open by rising out of the mini player and close by carrying on down into it, shrinking

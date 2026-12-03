@@ -304,7 +304,7 @@ class TelegramAccount(private val context: Context) {
         apiId = c.apiId
         apiHash = c.apiHash
         systemLanguageCode = "en"
-        deviceModel = "TeleStore for Android (${Build.MANUFACTURER} ${Build.MODEL})".take(64)
+        deviceModel = "${com.backendforge.telestore.data.AppKind.current.title} for Android (${Build.MANUFACTURER} ${Build.MODEL})".take(64)
         systemVersion = "Android ${Build.VERSION.RELEASE}"
         applicationVersion = runCatching { AppVersion.of(context).name }.getOrDefault("1.0")
     }

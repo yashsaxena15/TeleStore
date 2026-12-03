@@ -91,30 +91,34 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/telestore-release.jks"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/telestore-release.jks" >> "$GITHUB_ENV"
 
-      - name: Lint, test and build the APK
+      # Three apps from one code base (product flavors): TeleStore, TeleStore - Photos, TeleStore - Music
+      - name: Lint, test and build the APKs
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -o pipefail
-          ./gradlew :app:lintDebug :app:testDebugUnitTest :app:assembleRelease --console=plain 2>&1 | tee "$RUNNER_TEMP/build.log"
+          ./gradlew :app:lintFilesDebug :app:testFilesDebugUnitTest \
+            :app:assembleFilesRelease :app:assemblePhotosRelease :app:assembleMusicRelease --console=plain 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       # Run logs need a GitHub login; annotations don't. Publish the failure lines so they can be read.
       - name: Show build errors
         if: failure()
         run: |
-          for f in "$RUNNER_TEMP/build.log" app/build/reports/lint-results-debug.txt; do
+          for f in "$RUNNER_TEMP/build.log" app/build/reports/lint-results-filesDebug.txt; do
             [ -f "$f" ] || continue
             # One annotation with the lines joined (GitHub shows only 10 per step); task names left out
             lines=$(grep -E "^e: |error:|Error:|What went wrong|^> |FAILED|Lint found" "$f" | grep -v "^> Task " | head -40 | cut -c1-400 | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
             [ -n "$lines" ] && echo "::error::$lines"
           done
 
-      - name: Name the APK
+      - name: Name the APKs
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/TeleStore-${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/files/release/app-files-release.apk "dist/TeleStore-${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/photos/release/app-photos-release.apk "dist/TeleStore-Photos-${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/music/release/app-music-release.apk "dist/TeleStore-Music-${VERSION_NAME}.apk"
           if [ "$HAS_KEYSTORE" != "true" ]; then echo "::warning::Signed with the debug key: add the 4 ANDROID_* secrets to sign releases."; fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -153,11 +157,15 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: |
           gh release delete android-latest --cleanup-tag --yes || true
-          gh release create android-latest dist/*.apk --prerelease --target "$GITHUB_SHA" \
+          # TeleStore's APK goes up first: app versions before the split take the first APK they find
+          gh release create android-latest "dist/TeleStore-${VERSION_NAME}.apk" --prerelease --target "$GITHUB_SHA" \
             --title "TeleStore for Android (latest)" \
-            --notes "Built from ${GITHUB_SHA::7} (Build ${VERSION_CODE}). Install the APK on your phone; the app also offers updates."
+            --notes "Built from ${GITHUB_SHA::7} (Build ${VERSION_CODE}). Three apps: TeleStore (files), TeleStore - Photos and TeleStore - Music. Install the ones you want; each offers its own updates."
+          gh release upload android-latest "dist/TeleStore-Photos-${VERSION_NAME}.apk" "dist/TeleStore-Music-${VERSION_NAME}.apk"
 
       # A tag like android-v1.0.0 makes a versioned release
       - name: Publish a versioned release
         if: startsWith(github.ref, 'refs/tags/android-v')
-        run: gh release create "$GITHUB_REF_NAME" dist/*.apk --title "TeleStore for Android $VERSION_NAME" --notes "TeleStore for Android $VERSION_NAME (Build ${VERSION_CODE})." --generate-notes
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/TeleStore-${VERSION_NAME}.apk" --title "TeleStore for Android $VERSION_NAME" --notes "TeleStore for Android $VERSION_NAME (Build ${VERSION_CODE})." --generate-notes
+          gh release upload "$GITHUB_REF_NAME" "dist/TeleStore-Photos-${VERSION_NAME}.apk" "dist/TeleStore-Music-${VERSION_NAME}.apk"

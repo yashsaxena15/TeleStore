@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AccountCircle
@@ -60,6 +59,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.backendforge.telestore.data.AppContainer
+import com.backendforge.telestore.data.AppKind
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PhotoLibrary
 import com.backendforge.telestore.data.Session
 import com.backendforge.telestore.ui.components.ConfirmDialog
 import kotlinx.coroutines.launch
@@ -77,8 +81,8 @@ fun MoreScreen(
     onNavigateTrash: () -> Unit,
     onNavigateInbox: () -> Unit,
     onNavigateStarred: () -> Unit = {},
-    onNavigatePlaylists: () -> Unit = {},
     onNavigateNotifications: () -> Unit = {},
+    onNavigateTransfers: () -> Unit = {},
     onNavigateOffline: () -> Unit = {},
     onNavigateRecent: () -> Unit = {},
     onNavigateVault: () -> Unit = {},
@@ -93,6 +97,8 @@ fun MoreScreen(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val kind = AppKind.current
     var showSignOutConfirm by remember { mutableStateOf(false) }
     // Users is for the owner only
     var isOwner by remember { mutableStateOf(false) }
@@ -163,20 +169,21 @@ fun MoreScreen(
 
             StorageSection(container)
 
-            SectionLabel("Your files")
-            NavGroup {
+            // Photos and Music keep to their own pages; files, sharing and the vault are TeleStore's
+            val files = kind == AppKind.FILES
+            if (files) SectionLabel("Your files")
+            if (files) NavGroup {
                 MoreNavRow(icon = Icons.Default.FolderShared, label = "Shared with me", onClick = onNavigateSharedWithMe)
                 MoreNavRow(icon = Icons.Default.People, label = "Shared by me", onClick = onNavigateSharedByMe)
                 MoreNavRow(icon = Icons.Default.Star, label = "Starred", onClick = onNavigateStarred)
                 MoreNavRow(icon = Icons.Default.Schedule, label = "Recent", onClick = onNavigateRecent)
                 MoreNavRow(icon = Icons.Default.CloudDone, label = "Offline files", onClick = onNavigateOffline)
-                MoreNavRow(icon = Icons.AutoMirrored.Filled.QueueMusic, label = "Playlists", onClick = onNavigatePlaylists)
                 MoreNavRow(icon = Icons.Default.Inbox, label = "Telegram Inbox", onClick = onNavigateInbox)
                 MoreNavRow(icon = Icons.Default.Delete, label = "Trash", onClick = onNavigateTrash)
             }
 
-            SectionLabel("Private and connected")
-            NavGroup {
+            if (files) SectionLabel("Private and connected")
+            if (files) NavGroup {
                 MoreNavRow(icon = Icons.Default.Lock, label = "Private Vault", onClick = onNavigateVault)
                 if (features.cloud) MoreNavRow(icon = Icons.Default.Cloud, label = "Google Drive", onClick = onNavigateDrive)
                 MoreNavRow(icon = Icons.Default.Lan, label = "WebDAV (use in other apps)", onClick = onNavigateWebDav)
@@ -185,12 +192,31 @@ fun MoreScreen(
             SectionLabel("Settings")
             NavGroup {
                 MoreNavRow(icon = Icons.Default.Person, label = "Account and Telegram", onClick = onNavigateAccount)
-                MoreNavRow(icon = Icons.Default.Notifications, label = if (unread > 0) "Notifications · $unread new" else "Notifications", onClick = onNavigateNotifications)
+                // TeleStore has a Transfers tab; here uploads and downloads are found in More
+                if (!files) MoreNavRow(icon = Icons.Default.SwapVert, label = "Transfers", onClick = onNavigateTransfers)
+                if (files) MoreNavRow(icon = Icons.Default.Notifications, label = if (unread > 0) "Notifications · $unread new" else "Notifications", onClick = onNavigateNotifications)
                 DownloadsLocationRow(container)
                 MoreNavRow(icon = Icons.Default.Movie, label = "Video downloads", onClick = onNavigateDownloads)
                 MoreNavRow(icon = Icons.Default.Bolt, label = "Telegram on this phone", onClick = onNavigateTelegram)
-                if (isOwner) {
+                if (isOwner && files) {
                     MoreNavRow(icon = Icons.Default.Group, label = "Users", onClick = onNavigateUsers)
+                }
+            }
+
+            // The other two apps: open them, or get them
+            SectionLabel("TeleStore apps")
+            NavGroup {
+                kind.others.forEach { app ->
+                    val installed = remember(app) { app.isInstalled(context) }
+                    MoreNavRow(
+                        icon = when (app) {
+                            AppKind.FILES -> Icons.Default.Folder
+                            AppKind.PHOTOS -> Icons.Default.PhotoLibrary
+                            AppKind.MUSIC -> Icons.Default.MusicNote
+                        },
+                        label = if (installed) "Open ${app.title}" else "Get ${app.title}",
+                        onClick = { app.open(context) },
+                    )
                 }
             }
 
@@ -217,7 +243,7 @@ fun MoreScreen(
     if (showSignOutConfirm) {
         ConfirmDialog(
             title = "Sign out?",
-            message = "Are you sure you want to sign out from this account?",
+            message = "This signs you out of TeleStore, TeleStore - Photos and TeleStore - Music on this phone.",
             confirmText = "Sign out",
             isDestructive = true,
             onDismiss = { showSignOutConfirm = false },

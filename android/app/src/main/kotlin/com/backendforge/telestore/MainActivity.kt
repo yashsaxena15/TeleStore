@@ -20,6 +20,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import com.backendforge.telestore.data.ThemeMode
+import com.backendforge.telestore.data.AppKind
+import com.backendforge.telestore.data.SiblingSessions
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -82,7 +84,15 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (application as TeleStoreApplication).container.appLock.onShown()
+        val container = (application as TeleStoreApplication).container
+        container.appLock.onShown()
+        // Nobody signed in here: take the sign-in of TeleStore, Photos or Music on this phone (one sign-in for all)
+        if (container.session.state.value == null) {
+            lifecycleScope.launch {
+                val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SiblingSessions.find(this@MainActivity) }
+                if (found != null && container.session.state.value == null) container.session.signedIn(found)
+            }
+        }
     }
 
     override fun onStop() {
@@ -98,6 +108,12 @@ class MainActivity : FragmentActivity() {
 
     /** Files shared into TeleStore from another app wait for the user to choose a folder. */
     private fun receiveShared(intent: Intent?) {
+        // Another TeleStore app asked for a page here ("backup" in Photos, "playlists" in Music)
+        intent?.getStringExtra(AppKind.EXTRA_OPEN)?.let { type ->
+            (application as TeleStoreApplication).container.pendingTarget.value = NotificationTarget(type)
+            intent.removeExtra(AppKind.EXTRA_OPEN)
+            return
+        }
         // A tapped notification: open where it points, and mark it read on the server
         intent?.getStringExtra(PhoneNotifications.EXTRA_TARGET_TYPE)?.let { type ->
             val container = (application as TeleStoreApplication).container

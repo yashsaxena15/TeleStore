@@ -190,7 +190,7 @@ fun AboutSection(container: AppContainer) {
 
     SectionLabel("About")
     SectionCard {
-        Text("TeleStore ${version.name}", style = MaterialTheme.typography.bodyLarge)
+        Text("${com.backendforge.telestore.data.AppKind.current.title} ${version.name}", style = MaterialTheme.typography.bodyLarge)
         Text("Build ${version.build}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Updates", style = MaterialTheme.typography.bodyLarge)
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
@@ -212,7 +212,7 @@ fun AboutSection(container: AppContainer) {
         status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         val update = available
         if (update != null) {
-            OutlinedButton(onClick = { openInBrowser(context, update.apkUrl) }) { Text("Download TeleStore ${update.version}") }
+            OutlinedButton(onClick = { openInBrowser(context, update.apkUrl) }) { Text("Download ${com.backendforge.telestore.data.AppKind.current.title} ${update.version}") }
         } else {
             OutlinedButton(
                 enabled = !checking,
@@ -223,7 +223,7 @@ fun AboutSection(container: AppContainer) {
                             val newer = container.updates.newerThan(version.build, channel)
                             container.settings.lastUpdateCheck = System.currentTimeMillis()
                             available = newer
-                            if (newer != null) "TeleStore ${newer.version} is available." else "You have the newest version."
+                            if (newer != null) "${com.backendforge.telestore.data.AppKind.current.title} ${newer.version} is available." else "You have the newest version."
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

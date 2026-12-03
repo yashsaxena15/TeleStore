@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TeleStore - Music (themed) launcher icon: a music note with TeleStore's paper plane -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.3" android:scaleY="1.3" android:translateX="-14.1" android:translateY="-12.15">
+        <path android:pathData="M38,64 a4,3 0 1,0 8,0 a4,3 0 1,0 -8,0 Z" android:fillColor="#FFFFFFFF" />
+        <path android:pathData="M49,61 a4,3 0 1,0 8,0 a4,3 0 1,0 -8,0 Z" android:fillColor="#FFFFFFFF" />
+        <path android:pathData="M44.5,64 L44.5,48 L57.5,44 L57.5,61 L55.5,61 L55.5,49.1 L46.5,51.9 L46.5,64 Z" android:fillColor="#FFFFFFFF" />
+    </group>
+    <group android:scaleX="0.13" android:scaleY="0.13" android:translateX="10" android:translateY="-0.5">
+        <path android:pathData="M515 245 L408 296 L438 307 L497 263Z M515 245 L497 264 L452 317 L449 347 L468 327 L492 339Z" android:fillColor="#FFFFFFFF" />
+    </group>
+</vector>
