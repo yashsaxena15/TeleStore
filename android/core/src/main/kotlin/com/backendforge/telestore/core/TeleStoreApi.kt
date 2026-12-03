@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -607,6 +608,30 @@ class TeleStoreApi(
             put("latitude", latitude)
             put("longitude", longitude)
         })
+
+    /** Photos' own Favourites (not Files' Starred). */
+    suspend fun setPhotoFavorite(item: FileItem, favorite: Boolean): JsonObject = photoMeta(item, buildJsonObject { put("favorite", favorite) })
+
+    /** Photos' own Trash: the photo leaves Photos (its file stays in Files), or comes back. */
+    suspend fun setPhotoTrashed(item: FileItem, trashed: Boolean): JsonObject = photoMeta(item, buildJsonObject { put("trashed", trashed) })
+
+    /**
+     * One change for several photos (Photos' selection): favourite, archive, Photos' Trash or
+     * [removed] (delete forever from Photos; the files stay in Files). Returns how many changed.
+     */
+    suspend fun photosBatch(
+        items: List<FileItem>,
+        favorite: Boolean? = null,
+        archived: Boolean? = null,
+        trashed: Boolean? = null,
+        removed: Boolean? = null,
+    ): Int = post<JsonObject>(url("files/photos/batch"), buildJsonObject {
+        put("file_ids", JsonArray(items.map { JsonPrimitive(it.id) }))
+        favorite?.let { put("favorite", it) }
+        archived?.let { put("archived", it) }
+        trashed?.let { put("trashed", it) }
+        removed?.let { put("removed", it) }
+    })["changed"]?.jsonPrimitive?.intOrNull ?: 0
 
     private suspend fun photoMeta(item: FileItem, body: JsonObject): JsonObject =
         post(url("files").newBuilder().addPathSegment(item.id).addPathSegment("photo-meta").build(), body)

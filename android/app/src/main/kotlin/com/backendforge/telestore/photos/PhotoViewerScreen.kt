@@ -8,6 +8,18 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
+import me.saket.telephoto.zoomable.zoomable
+import me.saket.telephoto.zoomable.rememberZoomableState
+import me.saket.telephoto.zoomable.rememberZoomableImageState
+import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
+import me.saket.telephoto.zoomable.ZoomableContentLocation
+import me.saket.telephoto.zoomable.ZoomSpec
+import coil3.request.ImageRequest
+import androidx.media3.common.VideoSize
+import androidx.compose.ui.geometry.Size
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.aspectRatio
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,11 +29,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +59,8 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MobileOff
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -62,7 +71,9 @@ import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,27 +88,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -108,15 +113,13 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import androidx.print.PrintHelper
 import coil3.compose.AsyncImage
-import coil3.compose.SubcomposeAsyncImage
 import com.backendforge.telestore.player.PlayerMemory
 import com.backendforge.telestore.core.ApiException
 import com.backendforge.telestore.core.FileItem
 import com.backendforge.telestore.core.FolderPaths
+import com.backendforge.telestore.core.PhotoCollection
 import com.backendforge.telestore.core.PhotoHeadings
 import com.backendforge.telestore.core.TeleStoreApi
 import com.backendforge.telestore.data.AppContainer
@@ -150,6 +153,13 @@ fun PhotoViewerScreen(
     onEdit: ((PhotoSource) -> Unit)? = {},
     /** TeleStore's simple viewer: "Open in TeleStore - Photos" (or "Get…") and what it does. */
     openInApp: Pair<String, () -> Unit>? = null,
+    /**
+     * TeleStore - Photos: ★ and Trash are Photos' own (like Google Photos), separate from Files'
+     * Starred and Trash; deleting here leaves the file in Files. False in TeleStore's own viewer.
+     */
+    photosMode: Boolean = false,
+    /** Opened from Photos' Trash: Restore and Delete forever instead of the usual actions. */
+    fromCollection: PhotoCollection? = null,
 ) = PhotosTheme {
     // Trashed or deleted photos leave the viewer; star and archive changes show straight away
     var list by remember { mutableStateOf(photos) }
@@ -214,10 +224,11 @@ fun PhotoViewerScreen(
     fun trash(source: PhotoSource) {
         val item = source.item
         when {
-            item?.isProtected == true -> toast("This photo is protected from deletion.")
+            // Photos' Trash never touches the file, so protection doesn't apply there
+            item?.isProtected == true && !photosMode -> toast("This photo is protected from deletion.")
             item != null -> scope.launch {
                 try {
-                    api.trash(item)
+                    if (photosMode) api.setPhotoTrashed(item, true) else api.trash(item)
                     replace(source, null)
                     changed()
                     toast("Moved to Trash")
@@ -230,6 +241,16 @@ fun PhotoViewerScreen(
             else -> askPhone(source, trash = true)
         }
     }
+
+    val inTrash = fromCollection == PhotoCollection.TRASH
+    var confirmForever by remember { mutableStateOf<PhotoSource?>(null) }
+
+    /** ★: Photos' own Favourites in Photos, Files' Starred in TeleStore's viewer. Returns the updated item. */
+    suspend fun favourite(item: FileItem, on: Boolean): FileItem =
+        if (photosMode) {
+            api.setPhotoFavorite(item, on)
+            item.copy(photoFavorite = on)
+        } else item.copy(starred = api.setStarred(item, on))
 
     fun share(source: PhotoSource) {
         val mime = FileCache.mimeOf(source.name)
@@ -257,7 +278,7 @@ fun PhotoViewerScreen(
     // The black fades as the photo is pulled down, showing it's about to close
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - 0.6f * pull.progress)).pullDownToClose(pull, enabled = !zoomed)) {
         HorizontalPager(
-            state = pager, userScrollEnabled = !zoomed, beyondViewportPageCount = 1,
+            state = pager, beyondViewportPageCount = 1,
             key = { list[it].item?.id ?: list[it].localUri.toString() },
             modifier = Modifier.fillMaxSize().pullDownOffset(pull),
         ) { page ->
@@ -270,14 +291,18 @@ fun PhotoViewerScreen(
             } else if (source.video) {
                 VideoPage(
                     url = remember(source) { mediaUrl(source, api, offlineCopy) },
+                    poster = remember(source) { posterOf(source, api) },
                     api = api,
                     active = page == pager.currentPage,
                     showControls = chrome && !slideshow,
+                    onZoomChanged = { if (page == pager.currentPage) zoomed = it },
                     onTap = onTap,
                 )
             } else {
                 ZoomableImage(
                     url = remember(source) { mediaUrl(source, api, offlineCopy) },
+                    // A photo on this phone loads at once; one from TeleStore shows its thumbnail first
+                    placeholder = remember(source) { if (source.localUri == null) posterOf(source, api) else null },
                     active = page == pager.currentPage,
                     onZoomChanged = { if (page == pager.currentPage) zoomed = it },
                     onTap = onTap,
@@ -308,13 +333,10 @@ fun PhotoViewerScreen(
                 openInApp?.let { (label, open) ->
                     IconButton(onClick = open) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = label, tint = Color.White) }
                 }
-                val starred = current.item?.starred == true
-                // Someone else's shared photo: view, share and download only
-                if (current.item?.fromShare != true) IconButton(onClick = {
-                    serverAction(current) { item ->
-                        val now = api.setStarred(item, !item.starred)
-                        replace(current, current.copy(item = item.copy(starred = now)))
-                    }
+                val starred = current.item?.let { if (photosMode) it.photoFavorite else it.starred } == true
+                // Someone else's shared photo: view, share and download only; Trash: restore first
+                if (current.item?.fromShare != true && !inTrash) IconButton(onClick = {
+                    serverAction(current) { item -> replace(current, current.copy(item = favourite(item, !starred))) }
                 }) {
                     Icon(if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline, contentDescription = if (starred) "Remove from Favourites" else "Add to Favourites", tint = Color.White)
                 }
@@ -358,8 +380,17 @@ fun PhotoViewerScreen(
                     .navigationBarsPadding().padding(top = 16.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                BarAction(Icons.Outlined.Share, "Share") { share(current) }
-                if (current.item?.fromShare != true) {
+                if (inTrash) {
+                    BarAction(Icons.Outlined.RestoreFromTrash, "Restore") {
+                        serverAction(current) { item ->
+                            api.setPhotoTrashed(item, false)
+                            replace(current, null)
+                            toast("Restored")
+                        }
+                    }
+                    BarAction(Icons.Outlined.DeleteForever, "Delete") { confirmForever = current }
+                } else BarAction(Icons.Outlined.Share, "Share") { share(current) }
+                if (current.item?.fromShare != true && !inTrash) {
                     onEdit?.let { edit -> BarAction(Icons.Outlined.Tune, "Edit") { edit(current) } }
                     BarAction(Icons.Filled.Add, "Add to") { if (current.item != null) addTo = current else toast("Back this up first: it's only on this phone.") }
                     BarAction(Icons.Outlined.Delete, "Trash") { trash(current) }
@@ -383,15 +414,33 @@ fun PhotoViewerScreen(
             },
         )
     }
+    confirmForever?.let { source ->
+        AlertDialog(
+            onDismissRequest = { confirmForever = null },
+            title = { Text("Delete forever from Photos?") },
+            text = { Text("It leaves Photos for good. Its file stays in Files.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmForever = null
+                    serverAction(source) { item ->
+                        api.photosBatch(listOf(item), removed = true)
+                        replace(source, null)
+                        toast("Deleted from Photos")
+                    }
+                }) { Text("Delete forever", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmForever = null }) { Text("Cancel") } },
+        )
+    }
     addTo?.let { source ->
         AddToSheet(
             container = container,
-            starred = source.item?.starred == true,
+            starred = source.item?.let { if (photosMode) it.photoFavorite else it.starred } == true,
             onFavourite = {
                 addTo = null
                 serverAction(source) { item ->
-                    val now = api.setStarred(item, !item.starred)
-                    replace(source, source.copy(item = item.copy(starred = now)))
+                    val now = if (photosMode) item.photoFavorite else item.starred
+                    replace(source, source.copy(item = favourite(item, !now)))
                 }
             },
             onAlbum = { name, path ->
@@ -524,12 +573,14 @@ private fun mediaUrl(source: PhotoSource, api: TeleStoreApi, offlineCopy: (FileI
         ?: source.item?.let { offlineCopy(it)?.toString() ?: api.media.file(it).toString() }
         ?: ""
 
+/** The grid's picture of it: the thumbnail (or the server's preview), already cached from the grid. */
+private fun posterOf(source: PhotoSource, api: TeleStoreApi): String? =
+    source.item?.let { api.media.thumbnail(it) ?: api.media.preview(it) }?.toString()
+
 /** A video's still frame (its thumbnail, or a frame of the phone's copy) with a play mark. */
 @Composable
 private fun VideoPoster(source: PhotoSource, api: TeleStoreApi) {
-    val model: Any? = remember(source) {
-        source.localUri ?: source.item?.let { api.media.thumbnail(it) ?: api.media.preview(it) }?.toString()
-    }
+    val model: Any? = remember(source) { source.localUri ?: posterOf(source, api) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (model != null) AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(56.dp))
@@ -548,7 +599,7 @@ private fun clock(ms: Long): String {
  */
 @OptIn(UnstableApi::class)
 @Composable
-private fun VideoPage(url: String, api: TeleStoreApi, active: Boolean, showControls: Boolean, onTap: () -> Unit) {
+private fun VideoPage(url: String, poster: String?, api: TeleStoreApi, active: Boolean, showControls: Boolean, onZoomChanged: (Boolean) -> Unit, onTap: () -> Unit) {
     val context = LocalContext.current
     val player = remember(url) {
         ExoPlayer.Builder(context)
@@ -571,6 +622,26 @@ private fun VideoPage(url: String, api: TeleStoreApi, active: Boolean, showContr
     var duration by remember { mutableLongStateOf(0L) }
     var muted by remember { mutableStateOf(false) }
     var dragging by remember { mutableFloatStateOf(-1f) }
+    // The video's own size (for its shape and zoom) and whether its first frame is on screen
+    var videoSize by remember { mutableStateOf<Size?>(null) }
+    var firstFrame by remember { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(size: VideoSize) {
+                if (size.width > 0 && size.height > 0) {
+                    videoSize = Size(size.width * size.pixelWidthHeightRatio, size.height.toFloat())
+                }
+            }
+            override fun onRenderedFirstFrame() { firstFrame = true }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    val zoom = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 4f))
+    LaunchedEffect(videoSize) { zoom.setContentLocation(ZoomableContentLocation.scaledInsideAndCenterAligned(videoSize)) }
+    LaunchedEffect(active) { if (!active) zoom.resetZoom(withAnimation = false) }
+    val zoomed = (zoom.zoomFraction ?: 0f) > 0.01f
+    LaunchedEffect(zoomed, active) { if (active) onZoomChanged(zoomed) }
     LaunchedEffect(player) {
         while (true) {
             playing = player.isPlaying
@@ -581,12 +652,22 @@ private fun VideoPage(url: String, api: TeleStoreApi, active: Boolean, showContr
         }
     }
 
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }) {
-        AndroidView(
-            factory = { PlayerView(it).apply { useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT; this.player = player } },
-            update = { it.player = player },
-            modifier = Modifier.fillMaxSize(),
-        )
+    Box(Modifier.fillMaxSize()) {
+        // Pinch or double-tap zooms the playing video, smoothly, like a photo. A TextureView (not
+        // PlayerView's SurfaceView) so the zoom applies to the picture.
+        Box(Modifier.fillMaxSize().zoomable(zoom, onClick = { onTap() }), contentAlignment = Alignment.Center) {
+            val shape = videoSize?.let { Modifier.aspectRatio(it.width / it.height) } ?: Modifier.fillMaxSize()
+            AndroidView(
+                factory = { TextureView(it).also(player::setVideoTextureView) },
+                update = { player.setVideoTextureView(it) },
+                modifier = shape,
+            )
+            // Its still frame until the first frame plays (no spinner, like Google Photos)
+            if (!firstFrame && poster != null) {
+                AsyncImage(model = poster, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+        }
+        if (active && !firstFrame) SlowLoadingLine(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 4.dp))
         AnimatedVisibility(
             visible = showControls, enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp),
@@ -621,78 +702,57 @@ private fun VideoPage(url: String, api: TeleStoreApi, active: Boolean, showContr
     }
 }
 
+/**
+ * A photo, zoomed like Google Photos (Telephoto): smooth pinch and double-tap zoom, a sharp image
+ * when zoomed in (big photos load in tiles), and a pan that hands over to the next photo at the
+ * edge. While the full photo loads, the grid's thumbnail shows in its place (no spinner); a thin
+ * line only appears if it takes more than a second.
+ */
 @Composable
-private fun ZoomableImage(url: String, active: Boolean, onZoomChanged: (Boolean) -> Unit, onTap: () -> Unit) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    var bounds by remember { mutableStateOf(IntSize.Zero) }
+private fun ZoomableImage(url: String, placeholder: String?, active: Boolean, onZoomChanged: (Boolean) -> Unit, onTap: () -> Unit) {
+    val zoom = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 6f))
+    val state = rememberZoomableImageState(zoom)
+    var failed by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val request = remember(url) {
+        ImageRequest.Builder(context).data(url)
+            .listener(onError = { _, _ -> failed = true }, onSuccess = { _, _ -> failed = false })
+            .build()
+    }
 
     // Swiping to another photo resets this one
-    LaunchedEffect(active) {
-        if (!active) {
-            scale = 1f
-            offset = Offset.Zero
+    LaunchedEffect(active) { if (!active) zoom.resetZoom(withAnimation = false) }
+    val zoomed = (zoom.zoomFraction ?: 0f) > 0.01f
+    LaunchedEffect(zoomed, active) { if (active) onZoomChanged(zoomed) }
+
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val loaded = state.isImageDisplayed
+        // The thumbnail (already on the phone from the grid) until the full photo is in
+        if (placeholder != null && !loaded) {
+            AsyncImage(model = placeholder, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         }
-    }
-
-    fun clamp(o: Offset, s: Float): Offset {
-        val maxX = bounds.width * (s - 1) / 2
-        val maxY = bounds.height * (s - 1) / 2
-        return Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
-    }
-
-    fun setZoom(newScale: Float, newOffset: Offset) {
-        scale = newScale.coerceIn(1f, 5f)
-        offset = if (scale <= 1f) Offset.Zero else clamp(newOffset, scale)
-        onZoomChanged(scale > 1f)
-    }
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .onSizeChanged { bounds = it }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = { tap ->
-                        if (scale > 1f) setZoom(1f, Offset.Zero) else {
-                            // Zoom in on the tapped spot
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            setZoom(2.5f, (center - tap) * 1.5f)
-                        }
-                    },
-                )
-            }
-            .pointerInput(Unit) {
-                // Two fingers zoom; one finger pans only while zoomed (otherwise the pager swipes)
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val fingers = event.changes.count { it.pressed }
-                        if (fingers > 1 || scale > 1f) {
-                            val zoom = event.calculateZoom()
-                            val pan = event.calculatePan()
-                            setZoom(scale * zoom, offset + pan)
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        SubcomposeAsyncImage(
-            model = url,
+        ZoomableAsyncImage(
+            model = request,
             contentDescription = null,
+            state = state,
             contentScale = ContentScale.Fit,
-            loading = { CircularProgressIndicator(Modifier.size(40.dp), color = Color.White) },
-            error = { Text("Couldn't load this photo.", color = Color.White) },
-            modifier = Modifier.fillMaxSize().graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationX = offset.x
-                translationY = offset.y
-            },
+            onClick = { onTap() },
+            modifier = Modifier.fillMaxSize(),
         )
+        if (failed) Text("Couldn't load this photo.", color = Color.White)
+        else if (!loaded) SlowLoadingLine(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 4.dp))
+    }
+}
+
+/** A thin line at the bottom, only once loading has taken more than a second. */
+@Composable
+private fun SlowLoadingLine(modifier: Modifier = Modifier) {
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(1_000)
+        slow = true
+    }
+    AnimatedVisibility(visible = slow, enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = Color.White, trackColor = Color.Transparent)
     }
 }

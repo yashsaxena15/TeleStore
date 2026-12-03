@@ -33,7 +33,8 @@ data class PhotoEntry(
     val id: String get() = server?.id ?: "$LOCAL_PREFIX${local?.key}"
     val name: String get() = local?.name ?: server?.name.orEmpty()
     val video: Boolean get() = local?.video ?: (server?.kind == FileKind.VIDEO)
-    val starred: Boolean get() = server?.starred == true
+    /** In Photos' own Favourites (separate from Files' Starred). */
+    val starred: Boolean get() = server?.photoFavorite == true
     /** A video's length: the phone's own reading first, else the server's. Null when unknown. */
     val durationMs: Long? get() = local?.durationMs?.takeIf { it > 0 } ?: server?.duration?.takeIf { it > 0 }?.let { (it * 1000).toLong() }
     /** Only on this phone, not (yet) in TeleStore. */

@@ -61,6 +61,15 @@ async def startup_event():
             logger.info(f"Marked {fixed} multi-part file(s) that were saved without is_split")
     except Exception as e:
         logger.warning(f"Couldn't check multi-part files: {e}")
+
+    try:
+        from telestore.db.repositories.files import favorites_from_stars
+        from telestore.services.remote_transfer_manager.helpers import get_remote_db
+        moved = favorites_from_stars(get_remote_db()["Files"], get_remote_db()["ServerSettings"])
+        if moved:
+            logger.info(f"{moved} starred photo(s) and video(s) became Photos favourites")
+    except Exception as e:
+        logger.warning(f"Couldn't set up Photos favourites: {e}")
     
     # Run startup cleanup for any stale upload files (> 5 minutes old from previous crashes)
     cleanup_stale_upload_files(max_age_seconds=300)

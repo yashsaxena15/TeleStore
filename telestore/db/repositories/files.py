@@ -18,6 +18,39 @@ KIND_FILTERS = {
 }
 
 
+# A photo or video, by stored type or by extension (some uploads are stored as "document")
+_MEDIA = [
+    {"file_type": {"$in": ["photo", "video"]}},
+    {"file_name": {"$regex": KIND_FILTERS["photo"][1], "$options": "i"}},
+    {"file_name": {"$regex": KIND_FILTERS["video"][1], "$options": "i"}},
+]
+# Photos' views: photos and videos still in Photos (not in Files' Trash or the vault, not deleted
+# forever from Photos). Archive and Trash add their own flag.
+_IN_PHOTOS = {"trashed": {"$ne": True}, "is_vault": {"$ne": True}, "file_path": {"$not": {"$regex": "^/?Vault"}},
+              "photo_removed": {"$ne": True}}
+PHOTOS_TRASH_DAYS = 30
+
+
+def _expire_photos_trash(files, owner_id):
+    """Photos' Trash keeps things 30 days, then they leave Photos for good (their files stay in Files)."""
+    from datetime import datetime, timedelta, timezone
+    limit = (datetime.now(timezone.utc) - timedelta(days=PHOTOS_TRASH_DAYS)).isoformat()
+    query = {"photo_trashed": True, "photo_trashed_at": {"$lt": limit}}
+    if owner_id:
+        query["owner_id"] = owner_id
+    files.update_many(query, {"$set": {"photo_removed": True}, "$unset": {"photo_trashed": "", "photo_trashed_at": ""}})
+
+
+def favorites_from_stars(files, settings) -> int:
+    """Photos used to take Files' stars as its favourites. Once, when they became Photos' own, the
+    starred photos and videos became Photos favourites too (their Files stars stay)."""
+    if "photo_favorites" in (settings.find_one({"_id": "migrations"}) or {}).get("done", []):
+        return 0
+    res = files.update_many({"starred": True, "$or": _MEDIA}, {"$set": {"photo_favorite": True}})
+    settings.update_one({"_id": "migrations"}, {"$addToSet": {"done": "photo_favorites"}}, upsert=True)
+    return res.modified_count
+
+
 @dataclass
 class FileData:
     id: int 
@@ -45,6 +78,12 @@ class FileData:
     protected: bool = False  # deleting needs the password (Protect from deletion)
     color: str = None  # a folder's colour ("red", "blue"…), None for the default
     archived: bool = False  # hidden from the Photos timeline (Photos' Archive)
+    # Photos' own Favourites and Trash, separate from Files' Starred and Trash (like Google Photos
+    # and Google Drive): a favourite photo isn't starred in Files, and a photo in Photos' Trash
+    # leaves Photos only (its file stays in Files). Deleted forever from Photos sets photo_removed.
+    photo_favorite: bool = False
+    photo_trashed: bool = False
+    photo_trashed_at: str = None
     caption: str = None  # the owner's caption on a photo (not the Telegram message's)
     place: str = None  # where a photo was taken, as set by the owner ("Gandhinagar, Gujarat")
     latitude: float = None  # the owner's location for the photo (overrides the photo's own GPS)
@@ -373,7 +412,14 @@ class Files(Collection):
             query = build_query({"starred": True, "trashed": {"$ne": True}, "is_vault": {"$ne": True}, "file_path": {"$not": {"$regex": "^/?Vault"}}})
         # Photos' Archive: photos and videos hidden from the timeline
         elif path in ["archive", "/archive", "/Home/Archive", "Archive", "/Archive"]:
-            query = build_query({"archived": True, "trashed": {"$ne": True}, "is_vault": {"$ne": True}, "file_path": {"$not": {"$regex": "^/?Vault"}}})
+            query = build_query({"archived": True, **_IN_PHOTOS})
+        # Photos' own Favourites (not Files' Starred)
+        elif path == "photos/favorites":
+            query = build_query({"photo_favorite": True, **_IN_PHOTOS, "$or": _MEDIA})
+        # Photos' own Trash: what was deleted in Photos (its files stay in Files)
+        elif path == "photos/trash":
+            _expire_photos_trash(self, owner_id)
+            query = build_query({**_IN_PHOTOS, "photo_trashed": True, "$or": _MEDIA})
         # Telegram Inbox path
         elif path in ["inbox", "/inbox", "Telegram Inbox", "/Telegram Inbox", "/Home/Telegram Inbox", "inbox/"]:
             query = build_query({"file_path": "/Telegram Inbox", "trashed": {"$ne": True}, "is_vault": {"$ne": True}})
@@ -390,13 +436,12 @@ class Files(Collection):
             # since some uploads (e.g. over WebDAV) are stored as "document" whatever they are
             kind_rule = KIND_FILTERS.get((kind or "").lower())
             if (kind or "").lower() == "media":
-                # Photos and videos together (the app's Photos timeline); archived ones stay out
+                # Photos and videos together (the app's Photos timeline); archived ones and those
+                # deleted in Photos stay out
                 query["archived"] = {"$ne": True}
-                query["$or"] = [
-                    {"file_type": {"$in": ["photo", "video"]}},
-                    {"file_name": {"$regex": KIND_FILTERS["photo"][1], "$options": "i"}},
-                    {"file_name": {"$regex": KIND_FILTERS["video"][1], "$options": "i"}},
-                ]
+                query["photo_trashed"] = {"$ne": True}
+                query["photo_removed"] = {"$ne": True}
+                query["$or"] = _MEDIA
             elif kind_rule and kind_rule[0] == "document":
                 # "document" is also what everything unrecognised is stored as (apk, zip…), so
                 # documents are matched by extension only
@@ -447,6 +492,9 @@ class Files(Collection):
                 protected=bool(file_dict.get("protected", False)),
                 color=file_dict.get("color"),
                 archived=bool(file_dict.get("archived", False)),
+                photo_favorite=bool(file_dict.get("photo_favorite", False)),
+                photo_trashed=bool(file_dict.get("photo_trashed", False)),
+                photo_trashed_at=file_dict.get("photo_trashed_at"),
                 caption=file_dict.get("caption"),
                 place=file_dict.get("place"),
                 latitude=file_dict.get("latitude"),

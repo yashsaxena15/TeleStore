@@ -13,7 +13,6 @@ import com.backendforge.telestore.core.PhotoEntry
 import com.backendforge.telestore.core.PhotoMerge
 import com.backendforge.telestore.core.PhotosLayout
 import com.backendforge.telestore.core.PhotosVisibility
-import com.backendforge.telestore.core.ProtectedDelete
 import com.backendforge.telestore.core.SortBy
 import com.backendforge.telestore.core.Timeline
 import com.backendforge.telestore.data.AppContainer
@@ -379,30 +378,54 @@ class PhotosViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(message = "Downloading ${items.size} item${if (items.size != 1) "s" else ""}. See Transfers.") }
     }
 
-    fun starSelected() = bulk("Starred") { container.api().setStarred(it, true) }
+    /** Photos' own Favourites (Files' Starred stays as it is). */
+    fun starSelected() {
+        val items = selectedItems()
+        if (items.isEmpty()) return
+        _state.update { it.copy(selected = emptySet()) }
+        viewModelScope.launch {
+            try {
+                container.api().photosBatch(items, favorite = true)
+                val ids = items.map { it.id }.toSet()
+                _state.update {
+                    it.copy(
+                        items = it.items.map { f -> if (f.id in ids) f.copy(photoFavorite = true) else f },
+                        message = if (items.size == 1) "Added to Favourites" else "Added ${items.size} items to Favourites",
+                    )
+                }
+                remerge()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = (e as? ApiException)?.message ?: "Couldn't add them to Favourites.") }
+            }
+        }
+    }
 
     /**
-     * Protected photos can't be trashed: with any selected, nothing happens and the snackbar says
-     * why (the selection stays). Ones the server still refuses are kept and counted.
+     * Photos' own Trash, like Google Photos: they leave the timeline for 30 days, then Photos for
+     * good; the files stay in Files (so protection from deletion doesn't apply).
      */
     fun trashSelected() {
         val items = selectedItems()
-        val protectedCount = items.count { it.isProtected }
-        if (protectedCount > 0) {
-            _state.update { it.copy(message = ProtectedDelete.selectionBlockedMessage(protectedCount)) }
-            return
-        }
+        if (items.isEmpty()) return
         _state.update { it.copy(selected = emptySet()) }
         viewModelScope.launch {
-            val outcome = ProtectedDelete.run(items) { item -> container.api().trash(item) }
-            val gone = outcome.done.map { it.id }.toSet()
-            _state.update {
-                it.copy(
-                    items = it.items.filterNot { f -> f.id in gone },
-                    message = ProtectedDelete.message(outcome, "Moved to Trash"),
-                )
+            try {
+                container.api().photosBatch(items, trashed = true)
+                val gone = items.map { it.id }.toSet()
+                _state.update {
+                    it.copy(
+                        items = it.items.filterNot { f -> f.id in gone },
+                        message = if (items.size == 1) "Moved to Trash" else "Moved ${items.size} items to Trash",
+                    )
+                }
+                remerge()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = (e as? ApiException)?.message ?: "Couldn't move them to Trash.") }
             }
-            remerge()
         }
     }
 

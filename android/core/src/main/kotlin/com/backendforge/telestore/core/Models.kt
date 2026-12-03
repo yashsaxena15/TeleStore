@@ -48,6 +48,10 @@ data class FileItem(
     val color: String? = null,
     /** In Photos' Archive: kept, but not in the Photos timeline. */
     val archived: Boolean = false,
+    /** Photos' own Favourites and Trash, separate from Files' Starred and Trash (like Google Photos and Drive). */
+    @SerialName("photo_favorite") val photoFavorite: Boolean = false,
+    @SerialName("photo_trashed") val photoTrashed: Boolean = false,
+    @SerialName("photo_trashed_at") val photoTrashedAt: String? = null,
     /** The owner's caption on a photo (Photos' "Add a caption"). */
     val caption: String? = null,
     /** Where the owner says a photo was taken ("Gandhinagar, Gujarat"). */

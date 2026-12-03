@@ -298,7 +298,8 @@ fun PhotosScreen(
     val picked = remember(state.selected, state.entries) { state.entries.filter { it.id in state.selected } }
     val inTeleStore = picked.count { it.server != null }
     val notBackedUp = picked.count { it.phoneOnly && !it.backedUp }
-    val protectedCount = picked.count { it.server?.isProtected == true }
+    // Photos' Trash leaves the file in Files, so protection from deletion doesn't block it
+    val protectedCount = 0
     val freeableSelected = picked.count { it.backedUp && it.local != null }
     // The albums for "Add to album" load as a selection starts
     LaunchedEffect(state.selecting) { if (state.selecting) vm.loadAlbums() }
@@ -1120,7 +1121,7 @@ private fun PhotoCell(
             }
         }
         if (entry.starred && !selecting) {
-            Icon(Icons.Filled.Star, contentDescription = "Starred", tint = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).size(18.dp))
+            Icon(Icons.Filled.Star, contentDescription = "Favourite", tint = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).size(18.dp))
         }
         // As in Google Photos, only what still waits for the backup is marked
         if (backupOn && entry.phoneOnly && !entry.backedUp && !selecting) {
