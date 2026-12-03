@@ -4,7 +4,6 @@ import com.backendforge.telestore.ui.components.CompressDialog
 import androidx.compose.material.icons.filled.FolderZip
 import com.backendforge.telestore.ui.components.rememberHaptics
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +23,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import com.backendforge.telestore.ui.playlists.PlaylistStore
@@ -33,6 +31,11 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
+import com.backendforge.telestore.ui.components.PathBar
+import com.backendforge.telestore.ui.components.PathAction
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DeleteForever
@@ -60,7 +63,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -408,26 +410,23 @@ fun FolderScreen(
             if (!state.isSpecial) {
                 val crumbs = remember(state.path) { FolderPaths.crumbs(state.path) }
                 if (crumbs.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        crumbs.forEachIndexed { index, (label, path) ->
-                            val isLast = index == crumbs.lastIndex
-                            SuggestionChip(
-                                onClick = {
-                                    if (!isLast) {
-                                        if (onNavigateCrumb != null) onNavigateCrumb(path) else onNavigateFolder(path)
-                                    }
-                                },
-                                label = { Text(label) },
-                                enabled = !isLast,
-                            )
-                        }
+                    val clipboard = LocalClipboardManager.current
+                    // The current folder's ▾ menu, like Google Drive's
+                    val folderActions = buildList {
+                        if (!state.isTrash) add(PathAction("New folder", Icons.Default.CreateNewFolder) { showNewFolderDialog = true })
+                        if (onUpload != null && !state.isTrash) add(PathAction("Upload here", Icons.Default.Upload) { onUpload(state.path) })
+                        if (state.items.isNotEmpty()) add(PathAction("Select items", Icons.Default.Checklist) { vm.enterSelectionMode(state.items.first()) })
+                        add(PathAction("Copy link to this folder", Icons.Default.Link, divider = isNotEmpty()) {
+                            clipboard.setText(AnnotatedString(FolderPaths.webLink(api.baseUrl, state.path)))
+                            vm.showMessage("Link to this folder copied")
+                        })
                     }
+                    PathBar(
+                        crumbs = crumbs,
+                        onOpen = { path -> if (onNavigateCrumb != null) onNavigateCrumb(path) else onNavigateFolder(path) },
+                        actions = folderActions,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    )
                     HorizontalDivider(
                         color = DividerDefaults.color.copy(alpha = 0.5f),
                     )

@@ -1,5 +1,7 @@
 package com.backendforge.telestore.core
 
+import okhttp3.HttpUrl
+
 /**
  * Pure path helpers for folder navigation, breadcrumbs, child paths and hierarchy checks.
  */
@@ -82,5 +84,20 @@ object FolderPaths {
         val cleanPath = path.trimEnd('/')
         val cleanFolder = folderPath.trimEnd('/')
         return cleanPath == cleanFolder || cleanPath.startsWith("$cleanFolder/")
+    }
+
+    /**
+     * A long path on a phone, like Google Drive's: the crumbs to fold into a "…" menu, keeping the
+     * first and the last [keepLast] (the current folder and its parent). Empty when all fit.
+     */
+    fun hiddenCrumbs(count: Int, keepLast: Int = 2): IntRange =
+        if (count <= keepLast + 2) IntRange.EMPTY else 1 until count - keepLast
+
+    /** The website's address of a folder in Files: "/Home/My Drive/Games" -> https://server/My%20Drive/Games. */
+    fun webLink(baseUrl: HttpUrl, path: String): String {
+        val segments = path.split('/').filter { it.isNotEmpty() }.let { if (it.firstOrNull() == "Home") it.drop(1) else it }
+        // Every name fully encoded, as the website does ("[" too), so the link survives being shared in chat apps
+        fun encode(name: String) = java.net.URLEncoder.encode(name, Charsets.UTF_8).replace("+", "%20")
+        return baseUrl.newBuilder().encodedPath("/").apply { segments.forEach { addEncodedPathSegment(encode(it)) } }.build().toString()
     }
 }

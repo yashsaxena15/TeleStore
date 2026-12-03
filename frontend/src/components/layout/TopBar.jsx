@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { ChevronLeft, ChevronRight, Search, LayoutGrid, List, X, ArrowUpDown, SlidersHorizontal, Check, RotateCcw, MoreHorizontal, Home, Inbox, PanelRight, Bell } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Folder, Search, LayoutGrid, List, X, ArrowUpDown, SlidersHorizontal, Check, RotateCcw, MoreHorizontal, Home, Inbox, PanelRight, Bell } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { getSortLabel, getTypeChips } from "./topBarConfig";
+import { PathBar } from "./PathBar";
 import { useNotifications } from "@/features/notifications/useNotifications";
 import { badgeText, OPEN_NOTIFICATIONS_EVENT } from "@/features/notifications/notificationHelpers";
 
@@ -21,7 +22,7 @@ const DATE_CHIP = { today: "Today", week: "Last 7 days", month: "This month" };
 const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
 
 // Files top bar: breadcrumbs, folder search, sort, filter, view; then the type chips row.
-export const TopBar = ({ currentPath, searchQuery, viewMode, onSearchChange, onViewModeChange, onBreadcrumbClick, sortField = "name", sortOrder = "asc", foldersFirst = true, onSortChange, onFoldersFirstChange, typeFilter = "all", onTypeFilterChange, sizeFilter = "all", onSizeFilterChange, dateFilter = "all", onDateFilterChange, onResetFilters, typeCounts, totalCount = 0, filteredCount = 0, isInboxMode = false, detailsOpen = false, onDetailsToggle }) => {
+export const TopBar = ({ currentPath, searchQuery, viewMode, onSearchChange, onViewModeChange, onBreadcrumbClick, sortField = "name", sortOrder = "asc", foldersFirst = true, onSortChange, onFoldersFirstChange, typeFilter = "all", onTypeFilterChange, sizeFilter = "all", onSizeFilterChange, dateFilter = "all", onDateFilterChange, onResetFilters, typeCounts, totalCount = 0, filteredCount = 0, isInboxMode = false, detailsOpen = false, onDetailsToggle, folderMenu }) => {
     const { unread } = useNotifications();
     const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
     const activeFilterCount = (sizeFilter !== "all" ? 1 : 0) + (dateFilter !== "all" ? 1 : 0);
@@ -90,23 +91,35 @@ export const TopBar = ({ currentPath, searchQuery, viewMode, onSearchChange, onV
             {canGoUp && (<Button variant="ghost" size="icon" onClick={() => onBreadcrumbClick(currentPath.length - 2)} className="h-8 w-8 shrink-0 text-muted-foreground" aria-label={`Up to ${currentPath[currentPath.length - 2]}`}>
                 <ChevronLeft className="h-5 w-5"/>
               </Button>)}
-            <h1 className="text-[15px] font-semibold truncate">{folderName}</h1>
+            {/* Tap the name: the path (to jump several folders up) and this folder's actions */}
+            {currentPath.length > 1 || folderMenu?.length ? (<DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" className="flex items-center gap-1 min-w-0 rounded-md px-1 py-0.5 hover:bg-muted/60" aria-label={`${folderName}: path and folder actions`}>
+                    <h1 className="text-[15px] font-semibold truncate">{folderName}</h1>
+                    <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground"/>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-64 max-w-[85vw]">
+                  {currentPath.length > 1 && (<>
+                      <DropdownMenuLabel className="text-[11px] font-semibold text-muted-foreground tracking-wider uppercase">Path</DropdownMenuLabel>
+                      {currentPath.slice(0, -1).map((name, index) => (<DropdownMenuItem key={`${name}-${index}`} onSelect={() => onBreadcrumbClick(index)} className="gap-2" style={{ paddingLeft: `${8 + index * 8}px` }}>
+                          <Folder className="h-4 w-4 shrink-0 text-muted-foreground"/><span className="truncate">{name}</span>
+                        </DropdownMenuItem>))}
+                    </>)}
+                  {currentPath.length > 1 && folderMenu?.length > 0 && <DropdownMenuSeparator />}
+                  {folderMenu?.map((item, i) => item.separator
+                    ? <DropdownMenuSeparator key={`sep-${i}`}/>
+                    : (<DropdownMenuItem key={item.id} onSelect={item.onSelect} className="gap-2">
+                        {item.icon && <item.icon className="h-4 w-4 text-muted-foreground"/>}{item.label}
+                      </DropdownMenuItem>))}
+                </DropdownMenuContent>
+              </DropdownMenu>) : (<h1 className="text-[15px] font-semibold truncate">{folderName}</h1>)}
           </div>
 
-          {/* Desktop: breadcrumbs */}
-          <nav className="hidden md:flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto no-scrollbar whitespace-nowrap" aria-label="Breadcrumb">
-            {currentPath.map((folder, index) => {
-                const isLast = index === currentPath.length - 1;
-                const FirstIcon = index === 0 ? (folder === "Telegram Inbox" ? Inbox : folder === "Home" ? Home : null) : null;
-                return (<div key={`${folder}-${index}`} className="flex items-center gap-0.5 shrink-0">
-                  {index > 0 && <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/60 shrink-0"/>}
-                  <button type="button" onClick={() => onBreadcrumbClick(index)} aria-current={isLast ? "page" : undefined} className={`flex items-center gap-1.5 px-1.5 py-1 rounded-md text-[13px] max-w-[220px] truncate transition-colors ${isLast ? "text-foreground font-semibold" : "text-muted-foreground hover:text-foreground hover:bg-muted/60"}`}>
-                    {FirstIcon && <FirstIcon className="h-3.5 w-3.5 shrink-0"/>}
-                    <span className="truncate">{folder}</span>
-                  </button>
-                </div>);
-            })}
-          </nav>
+          {/* Desktop: the path, collapsing its middle folders into "…" when long (like Google Drive) */}
+          <PathBar segments={currentPath} onNavigate={onBreadcrumbClick} className="hidden md:flex flex-1"
+            firstIcon={currentPath[0] === "Telegram Inbox" ? Inbox : currentPath[0] === "Home" ? Home : undefined}
+            currentMenu={folderMenu}/>
 
           {/* Desktop: search + sort + filter + view */}
           <div className="hidden md:block w-52 lg:w-64 shrink-0">{searchInput(false)}</div>

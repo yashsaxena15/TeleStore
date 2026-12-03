@@ -32,6 +32,8 @@ import { createItemActions } from "./actions/itemActions";
 import { useExplorerHistory } from "./hooks/useExplorerHistory";
 import { followTarget, useMarkNotificationsRead, useNotificationPoller } from "@/features/notifications/useNotifications";
 import { loadOffline, offlineSupported, syncOfflineFolders } from "@/features/offline/offlineStore";
+import { NEW_ITEM_GROUPS } from "@/components/layout/shellActions";
+import { Info, Link2 } from "lucide-react";
 
 // Pages fade in (same feel as before, without a motion library)
 // Leeches, video and Instagram downloads and Google Drive use the server's bandwidth: the owner allows them per user
@@ -699,6 +701,17 @@ export const FileExplorer = () => {
                 logger.warn("Unknown shell action", id);
         }
     };
+    // The current folder's ▾ menu in the path (like Google Drive's): add here, its link, its details
+    const copyFolderLink = () => navigator.clipboard?.writeText(window.location.href)
+        .then(() => toast.success("Link to this folder copied"), () => toast.error("Couldn't copy the link"));
+    const canAddHere = activeView === "files" && !newItemBlockedReason();
+    const folderMenu = [
+        ...(canAddHere ? NEW_ITEM_GROUPS[0].items.map(({ id, label, icon }) => ({ id, label, icon, onSelect: () => runShellAction(id) })) : []),
+        ...(canAddHere ? [{ separator: true }] : []),
+        { id: "copy-link", label: "Copy link to this folder", icon: Link2, onSelect: copyFolderLink },
+        { id: "details", label: detailsOpen ? "Hide details" : "Folder details", icon: Info, onSelect: () => setDetailsOpen(!detailsOpen) },
+    ];
+
     return (<div className="flex h-full w-full bg-background text-foreground select-none min-h-0 overflow-hidden">
       <Sidebar selectedFilter={selectedFilter} activeView={activeView} onNavigateView={handleNavigateView} onDrop={handleSidebarDrop} onAction={runShellAction} onOpenPalette={() => setPaletteOpen(true)} isCollapsed={sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed(prev => !prev)} isVaultUnlocked={isVaultUnlocked}/>
 
@@ -752,7 +765,7 @@ export const FileExplorer = () => {
                 setDateFilter("all");
                 setSearchQuery("");
                 setPage(1);
-            }} typeCounts={typeCounts} totalCount={effectivePagination?.total_items ?? baseItems.length} filteredCount={filteredItems.length} isInboxMode={isInboxMode} detailsOpen={detailsOpen} onDetailsToggle={() => setDetailsOpen(!detailsOpen)}/>
+            }} typeCounts={typeCounts} totalCount={effectivePagination?.total_items ?? baseItems.length} filteredCount={filteredItems.length} isInboxMode={isInboxMode} detailsOpen={detailsOpen} onDetailsToggle={() => setDetailsOpen(!detailsOpen)} folderMenu={folderMenu}/>
 
             <SectionStatus section={getSection({ isTrash: isEffectiveTrashMode, isVault: isVaultMode, isInbox: isInboxMode, isCloud: isCloudMode })} itemCount={filteredItems.length} driveName={cloudQuery.data?.account_name} driveEmail={cloudQuery.data?.account_email} onEmptyTrash={() => setEmptyTrashDialogOpen(true)} onLockVault={handleLockVault} vaultAutoLockMinutes={vaultAutoLockMinutes}/>
 
