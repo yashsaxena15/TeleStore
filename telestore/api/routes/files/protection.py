@@ -128,6 +128,11 @@ def folder_color(body: ColorRequest, user: User = Depends(require_auth)):
 class PhotoMetaRequest(BaseModel):
     """Only the fields sent are changed; null clears caption, place and location."""
     archived: Optional[bool] = None
+    # Photos' own Favourites and Trash (Files' Starred and Trash are separate)
+    favorite: Optional[bool] = None
+    trashed: Optional[bool] = None
+    # Delete forever from Photos: it leaves Photos for good; its file stays in Files
+    removed: Optional[bool] = None
     caption: Optional[str] = None
     taken_at: Optional[str] = None
     place: Optional[str] = None
@@ -147,6 +152,8 @@ async def photo_meta(file_id: str, body: PhotoMetaRequest, user: User = Depends(
         raise HTTPException(status_code=400, detail="Folders have no photo details.")
     sent = body.model_fields_set
     changes: dict = {}
+    unset: dict = {}
+    _photos_flags(body, sent, changes, unset)
     if "archived" in sent:
         changes["archived"] = bool(body.archived)
     if "caption" in sent:
@@ -173,10 +180,12 @@ async def photo_meta(file_id: str, body: PhotoMetaRequest, user: User = Depends(
         if body.duration is None or not (0 < body.duration <= 7 * 86400):
             raise HTTPException(status_code=400, detail="That length isn't valid.")
         changes["duration"] = round(body.duration, 3)
-    if changes:
-        database.Files.update_one({"_id": doc["_id"]}, {"$set": changes})
+    if changes or unset:
+        database.Files.update_one({"_id": doc["_id"]}, {k: v for k, v in (("$set", changes), ("$unset", unset)) if v})
     return {
         "archived": changes.get("archived", bool(doc.get("archived", False))),
+        "favorite": changes.get("photo_favorite", bool(doc.get("photo_favorite", False))),
+        "trashed": changes.get("photo_trashed", bool(doc.get("photo_trashed", False)) and "photo_trashed" not in unset),
         "caption": changes.get("caption", doc.get("caption")),
         "taken_at": changes.get("taken_at", doc.get("taken_at")),
         "place": changes.get("place", doc.get("place")),
@@ -184,6 +193,53 @@ async def photo_meta(file_id: str, body: PhotoMetaRequest, user: User = Depends(
         "longitude": changes.get("longitude", doc.get("longitude")),
         "duration": changes.get("duration", doc.get("duration")),
     }
+
+
+def _photos_flags(body, sent, changes: dict, unset: dict) -> None:
+    """Favourite, Photos' Trash and delete-forever, as fields to set and to remove."""
+    from datetime import datetime, timezone
+    if "favorite" in sent:
+        changes["photo_favorite"] = bool(body.favorite)
+    if "trashed" in sent:
+        if body.trashed:
+            changes["photo_trashed"] = True
+            changes["photo_trashed_at"] = datetime.now(timezone.utc).isoformat()
+        else:
+            unset.update(photo_trashed="", photo_trashed_at="")
+    if body.removed:
+        changes["photo_removed"] = True
+        unset.update(photo_trashed="", photo_trashed_at="")
+
+
+class PhotosBatchRequest(BaseModel):
+    """The same change for several photos (Photos' selection): favourite, archive, Trash or delete forever."""
+    file_ids: list[str]
+    favorite: Optional[bool] = None
+    archived: Optional[bool] = None
+    trashed: Optional[bool] = None
+    removed: Optional[bool] = None
+
+
+@router.post("/photos/batch")
+async def photos_batch(body: PhotosBatchRequest, user: User = Depends(require_auth)):
+    from bson import ObjectId
+
+    if not body.file_ids or len(body.file_ids) > 2000:
+        raise HTTPException(status_code=400, detail="Choose between 1 and 2000 photos.")
+    ids = [ObjectId(i) for i in body.file_ids if ObjectId.is_valid(i)]
+    changes: dict = {}
+    unset: dict = {}
+    sent = body.model_fields_set
+    _photos_flags(body, sent, changes, unset)
+    if "archived" in sent:
+        changes["archived"] = bool(body.archived)
+    if not changes and not unset:
+        return {"changed": 0}
+    res = database.Files.update_many(
+        {"_id": {"$in": ids}, "owner_id": {"$in": owner_ids(user)}, "file_type": {"$ne": "folder"}},
+        {k: v for k, v in (("$set", changes), ("$unset", unset)) if v},
+    )
+    return {"changed": res.modified_count}
 
 
 @router.get("/{file_id}/photo-info")

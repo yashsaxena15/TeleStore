@@ -75,7 +75,8 @@ fun CollectionsScreen(
     container: AppContainer,
     onBack: () -> Unit,
     /** Opens a TeleStore folder ("starred", "archive", "trash", or an album's path). */
-    onOpenFolder: (String) -> Unit,
+    /** An album (its folder path), Favourites, Archive or Trash, shown as photos. */
+    onOpenCollection: (collection: com.backendforge.telestore.core.PhotoCollection, albumPath: String?, title: String) -> Unit,
     /** Opens photos in the viewer (a phone folder's). */
     onOpenPhotos: (List<PhotoSource>, Int) -> Unit,
 ) {
@@ -130,9 +131,9 @@ fun CollectionsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Three big buttons, two columns each
-            item(span = { GridItemSpan(2) }) { Shortcut(Icons.Outlined.StarOutline, "Favourites") { onOpenFolder("starred") } }
-            item(span = { GridItemSpan(2) }) { Shortcut(Icons.Outlined.Archive, "Archive") { onOpenFolder("archive") } }
-            item(span = { GridItemSpan(2) }) { Shortcut(Icons.Outlined.Delete, "Trash") { onOpenFolder("trash") } }
+            item(span = { GridItemSpan(2) }) { Shortcut(Icons.Outlined.StarOutline, "Favourites") { onOpenCollection(com.backendforge.telestore.core.PhotoCollection.FAVORITES, null, "Favourites") } }
+            item(span = { GridItemSpan(2) }) { Shortcut(Icons.Outlined.Archive, "Archive") { onOpenCollection(com.backendforge.telestore.core.PhotoCollection.ARCHIVE, null, "Archive") } }
+            item(span = { GridItemSpan(2) }) { Shortcut(Icons.Outlined.Delete, "Trash") { onOpenCollection(com.backendforge.telestore.core.PhotoCollection.TRASH, null, "Trash") } }
 
             heading("Albums")
             if (albums.isEmpty() && loaded) {
@@ -144,7 +145,7 @@ fun CollectionsScreen(
                 }
             }
             items(albums, key = { it.folder.id }, span = { GridItemSpan(3) }) { album ->
-                Tile(album.folder.name, null, onClick = { onOpenFolder(FolderPaths.childPath(album.folder)) }) {
+                Tile(album.folder.name, null, onClick = { onOpenCollection(com.backendforge.telestore.core.PhotoCollection.ALBUM, FolderPaths.childPath(album.folder), album.folder.name) }) {
                     if (album.cover != null) FileThumbnail(item = album.cover, api = api, modifier = Modifier.fillMaxSize(), shapeRadius = 16.dp, iconSize = 30.dp)
                     else Icon(Icons.Outlined.PhotoAlbum, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
                 }

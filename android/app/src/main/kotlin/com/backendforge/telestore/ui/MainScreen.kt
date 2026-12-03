@@ -53,6 +53,9 @@ import com.backendforge.telestore.ui.photos.PhotosTheme
 import com.backendforge.telestore.ui.photos.PhotosViewScreen
 import com.backendforge.telestore.ui.photos.CustomizeAppsScreen
 import com.backendforge.telestore.ui.photos.PhotosViewModel
+import com.backendforge.telestore.ui.photos.PhotoCollectionScreen
+import com.backendforge.telestore.ui.photos.PhotoCollectionViewModel
+import com.backendforge.telestore.core.PhotoCollection
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PhotoAlbum
@@ -815,13 +818,42 @@ fun MainScreen(
                             CollectionsScreen(
                                 container,
                                 onBack = { navController.popBackStack() },
-                                onOpenFolder = { navigateToFolder("photos", it) },
+                                onOpenCollection = { collection, albumPath, title ->
+                                    navController.navigate(
+                                        "photos_collection?kind=${collection.name}&path=${Uri.encode(albumPath.orEmpty())}&name=${Uri.encode(title)}",
+                                    )
+                                },
                                 onOpenPhotos = { sources, index ->
                                     container.playback.openPhotoSources(sources, index)
                                     navController.navigate(ROUTE_PHOTOS)
                                 },
                             )
                         }
+                    }
+                    composable(
+                        route = "photos_collection?kind={kind}&path={path}&name={name}",
+                        arguments = listOf(
+                            navArgument("kind") { type = NavType.StringType; defaultValue = "ALBUM" },
+                            navArgument("path") { type = NavType.StringType; defaultValue = "" },
+                            navArgument("name") { type = NavType.StringType; defaultValue = "" },
+                        ),
+                    ) { backStackEntry ->
+                        val collection = PhotoCollection.of(backStackEntry.arguments?.getString("kind"))
+                        val albumPath = backStackEntry.arguments?.getString("path")?.takeIf { it.isNotEmpty() }
+                        val title = backStackEntry.arguments?.getString("name")?.takeIf { it.isNotEmpty() } ?: collection.title
+                        val vm: PhotoCollectionViewModel = viewModel(key = "photos-collection-$collection-$albumPath-${session.token}") {
+                            PhotoCollectionViewModel(container, collection, albumPath)
+                        }
+                        PhotoCollectionScreen(
+                            vm = vm,
+                            container = container,
+                            title = title,
+                            onBack = { navController.popBackStack() },
+                            onOpenPhotos = { sources, index ->
+                                container.playback.openPhotoSources(sources, index, collection)
+                                navController.navigate(ROUTE_PHOTOS)
+                            },
+                        )
                     }
                     composable(
                         route = "photos_folder?path={path}",
@@ -1013,6 +1045,8 @@ fun MainScreen(
                             navController.navigate("photo_edit")
                         },
                         openInApp = if (kind == AppKind.FILES) appLink(context, AppKind.PHOTOS) else null,
+                        photosMode = kind != AppKind.FILES,
+                        fromCollection = container.playback.photoCollection,
                         onBack = { navController.popBackStack() },
                         offlineCopy = { container.transfers.store.offlineCopy(context, it.id) },
                     )

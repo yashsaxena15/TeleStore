@@ -7,11 +7,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Archive, ArrowLeft, Check, Download, FolderInput, FolderPlus, Images, LayoutDashboard, LayoutGrid, Grid3x3, Layers, Library, Loader2,
-    MoreVertical, PlayCircle, Plus, Share2, Star, Trash2, Upload, X,
+    MoreVertical, PlayCircle, Plus, RotateCcw, Share2, Star, Trash2, Upload, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { isProtectedError, notDeletedMessage, protectedSelectionReason } from "@/features/protection/protection";
+import { isProtectedError, notDeletedMessage } from "@/features/protection/protection";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,7 +70,7 @@ const Tile = ({ tile, style, selected, selecting, onOpen, onToggle }) => {
         </span>) : tile.items.length > 1 && (<span className="absolute top-1.5 right-1.5 flex items-center gap-1 rounded-lg bg-black/40 px-1.5 py-0.5 text-white text-xs pointer-events-none" aria-label={`${tile.items.length} similar photos`}>
           <Layers className="w-3.5 h-3.5"/>{tile.items.length}
         </span>)}
-      {item.starred && !selecting && <Star className="absolute bottom-1.5 left-1.5 w-[18px] h-[18px] fill-white text-white drop-shadow pointer-events-none" aria-label="Favourite"/>}
+      {item.photoFavorite && !selecting && <Star className="absolute bottom-1.5 left-1.5 w-[18px] h-[18px] fill-white text-white drop-shadow pointer-events-none" aria-label="Favourite"/>}
       <button type="button" onClick={(e) => { e.stopPropagation(); onToggle(tile); }}
           className={cn("absolute top-1.5 left-1.5 rounded-full transition-opacity", selecting || selected ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus:opacity-100")}
           aria-label={selected ? `Deselect ${item.name}` : `Select ${item.name}`} aria-pressed={selected}>
@@ -174,8 +174,17 @@ const NewAlbumDialog = ({ open, onOpenChange, onCreate }) => {
     </Dialog>);
 };
 
+/** In Trash, a selection can only come back to Photos or leave it for good. */
+const TrashSheet = ({ count, onRestore, onDeleteForever }) => (<div className="absolute inset-x-0 bottom-0 z-20 rounded-t-[28px] bg-card shadow-2xl animate-in slide-in-from-bottom duration-200" role="toolbar" aria-label={`${count} selected`}>
+    <div className="mx-auto mt-3 mb-2 h-1 w-8 rounded-full bg-muted-foreground/40" aria-hidden="true"/>
+    <div className="flex justify-center gap-2 px-2 pb-4">
+      <button type="button" onClick={onRestore} className="w-28 py-2.5 grid justify-items-center gap-2.5 rounded-2xl hover:bg-muted"><RotateCcw className="w-6 h-6"/><span className="text-sm">Restore</span></button>
+      <button type="button" onClick={onDeleteForever} className="w-28 py-2.5 grid justify-items-center gap-2.5 rounded-2xl hover:bg-muted text-destructive"><Trash2 className="w-6 h-6"/><span className="text-sm">Delete forever</span></button>
+    </div>
+  </div>);
+
 /** The sheet at the bottom while photos are selected: actions, then "Add to album" with covers. */
-const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDownload, onArchive, archived, onTrash, trashBlocked, onAlbum, onNewAlbum }) => {
+const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDownload, onArchive, archived, onTrash, onAlbum, onNewAlbum }) => {
     const albums = useQuery({
         queryKey: ["photos", "albums", PHOTOS_FOLDER],
         queryFn: async () => (await api.fetchFiles(PHOTOS_FOLDER, 1, 500)).files.filter((f) => f.file_type === "folder").map((f) => f.file_name).sort((a, b) => a.localeCompare(b)),
@@ -183,7 +192,7 @@ const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDo
     });
     const actions = [
         [Share2, "Share", onShare], [Plus, "Add to album", onAddTo], [Star, allStarred ? "Unfavourite" : "Favourite", onFavourite],
-        [Download, "Download", onDownload], [Archive, archived ? "Unarchive" : "Archive", onArchive], [Trash2, "Trash", onTrash, trashBlocked],
+        [Download, "Download", onDownload], [Archive, archived ? "Unarchive" : "Archive", onArchive], [Trash2, "Trash", onTrash],
     ];
     return (<div className="absolute inset-x-0 bottom-0 z-20 rounded-t-[28px] bg-card shadow-2xl animate-in slide-in-from-bottom duration-200" role="toolbar" aria-label={`${count} selected`}>
       <div className="mx-auto mt-3 mb-2 h-1 w-8 rounded-full bg-muted-foreground/40" aria-hidden="true"/>
@@ -225,7 +234,12 @@ const AlbumCover = ({ name }) => {
     </span>);
 };
 
-const VIEW_TITLES = { starred: "Favourites", archive: "Archive" };
+const VIEW_TITLES = { starred: "Favourites", archive: "Archive", trash: "Trash" };
+// Favourites, Archive and Trash are lists of their own on the server (Photos' Favourites and
+// Trash are separate from Files' Starred and Trash, like Google Photos and Google Drive)
+const LIST_PATHS = { starred: "photos/favorites", archive: "archive", trash: "photos/trash" };
+/** Photos' Trash keeps things this many days, then they leave Photos (their files stay in Files). */
+export const PHOTOS_TRASH_DAYS = 30;
 
 export const PhotosPage = () => {
     const queryClient = useQueryClient();
@@ -244,11 +258,14 @@ export const PhotosPage = () => {
     const uploadInput = useRef(null);
     const under = photosUnder(show);
     const archive = show.kind === "archive";
+    const inTrash = show.kind === "trash";
+    const listPath = LIST_PATHS[show.kind];
+    const [confirmForever, setConfirmForever] = useState(null);
 
     const query = useInfiniteQuery({
-        queryKey: ["files", "photos", archive ? "archive" : under],
+        queryKey: ["files", "photos", listPath || under],
         queryFn: async ({ pageParam }) => {
-            const res = archive ? await api.fetchFiles("archive", pageParam, PAGE_SIZE) : await api.fetchMedia(under, pageParam, PAGE_SIZE);
+            const res = listPath ? await api.fetchFiles(listPath, pageParam, PAGE_SIZE, "taken", "desc") : await api.fetchMedia(under, pageParam, PAGE_SIZE);
             return { files: (res.files || []).filter((f) => f.file_type !== "folder").map(apiFileToFileItem), pagination: res.pagination };
         },
         initialPageParam: 1,
@@ -257,7 +274,7 @@ export const PhotosPage = () => {
         enabled: show.kind !== "collections",
     });
     const loaded = useMemo(() => (query.data?.pages || []).flatMap((p) => p.files), [query.data]);
-    const items = useMemo(() => (show.kind === "starred" ? loaded.filter((i) => i.starred) : loaded), [loaded, show.kind]);
+    const items = loaded;
     const days = useMemo(() => groupByDay(items), [items]);
     const memoryList = useMemo(() => (show.kind === "all" ? memories(items) : []), [items, show.kind]);
 
@@ -367,9 +384,34 @@ export const PhotosPage = () => {
         clearSelection();
         refresh();
     };
-    const allStarred = selecting && selectedItems().every((i) => i.starred);
-    // Protected photos can't go to Trash: the button looks off and says why
-    const trashBlocked = selecting ? protectedSelectionReason(selectedItems()) : null;
+    const allStarred = selecting && selectedItems().every((i) => i.photoFavorite);
+    /** One request for the whole selection (or [list]): Photos' own flags, the files stay in Files. */
+    const batch = async (verb, fields, list = selectedItems()) => {
+        try {
+            await api.photosBatch(list.map((i) => i.id), fields);
+            toast.success(`${verb} ${list.length === 1 ? "1 item" : `${list.length} items`}`);
+        } catch (e) {
+            toast.error(e.message || "That didn't work. Try again.");
+        }
+        clearSelection();
+        refresh();
+    };
+    // Empty trash: every page of it, not only what has been scrolled to
+    const emptyTrash = async () => {
+        setConfirmForever(null);
+        let all = [];
+        try {
+            for (let page = 1; page < 200; page++) {
+                const res = await api.fetchFiles("photos/trash", page, 500);
+                all = all.concat((res.files || []).filter((f) => f.file_type !== "folder"));
+                if (!res.pagination?.has_next) break;
+            }
+        } catch (e) {
+            toast.error(e.message || "Couldn't read the Trash.");
+            return;
+        }
+        if (all.length) await batch("Deleted from Photos:", { removed: true }, all.map((f) => ({ id: f.id })));
+    };
     const share = async () => {
         const list = selectedItems();
         if (navigator.canShare && list.length <= 10) {
@@ -420,6 +462,7 @@ export const PhotosPage = () => {
           {title ? (<>
               <button type="button" onClick={() => changeShow({ kind: "all" })} className="w-10 h-10 grid place-items-center rounded-full hover:bg-muted" aria-label="Back to Photos"><ArrowLeft className="w-5 h-5"/></button>
               <h1 className="text-xl truncate">{title}</h1>
+              {inTrash && items.length > 0 && (<Button variant="ghost" className="ml-auto text-primary" onClick={() => setConfirmForever({ all: true })}>Empty trash</Button>)}
             </>) : (<h1 className="flex items-center gap-2.5 text-xl pl-2"><Images className="w-6 h-6 text-primary"/>Photos</h1>)}
           <span className="flex-1"/>
           <button type="button" onClick={() => changeShow({ kind: "collections" })} className="w-11 h-11 grid place-items-center rounded-full hover:bg-muted" aria-label="Collections" title="Collections"><Library className="w-6 h-6"/></button>
@@ -450,10 +493,13 @@ export const PhotosPage = () => {
                 <p className="font-medium">No backed-up photos yet</p>
                 <p className="text-sm text-muted-foreground">Turn on Backup in the TeleStore Android app. Photos and videos from your phone appear here, in “{PHOTOS_FOLDER.replace("/Home/", "")}”.</p>
               </div>) : (<div className="grid gap-3 justify-items-center max-w-sm">
-                <p className="font-medium">{archive ? "Nothing in the Archive" : show.kind === "starred" ? "No favourites yet" : `Nothing in ${show.name} yet`}</p>
+                <p className="font-medium">{archive ? "Nothing in the Archive" : inTrash ? "Nothing in Trash" : show.kind === "starred" ? "No favourites yet" : `Nothing in ${show.name} yet`}</p>
                 <Button variant="outline" size="sm" onClick={() => changeShow({ kind: "all" })}>Show all photos</Button>
               </div>)}
           </div>) : (<div className={cn("pb-6", selecting && "pb-[340px]")}>
+            {inTrash && (<div className="mx-4 mb-3 rounded-2xl bg-muted px-4 py-3 text-sm" role="note">
+                Items in Trash leave Photos after {PHOTOS_TRASH_DAYS} days. Their files stay in Files.
+              </div>)}
             {memoryList.length > 0 && <Memories list={memoryList} onOpen={(list) => setViewer({ items: list, index: 0 })}/>}
             <div className={cn(view.layout === "comfortable" && "mx-auto")} style={view.layout === "comfortable" ? { maxWidth: 960 } : undefined}>
               {rows.map((r) => {
@@ -469,23 +515,40 @@ export const PhotosPage = () => {
           </div>)}
       </div>
 
-      {selecting && (<SelectionSheet count={selected.size}
+      {selecting && inTrash && (<TrashSheet count={selected.size}
+          onRestore={() => batch("Restored:", { trashed: false })}
+          onDeleteForever={() => setConfirmForever({ all: false })}/>)}
+      {selecting && !inTrash && (<SelectionSheet count={selected.size}
           onShare={share}
           onAddTo={() => setAddTo(true)}
-          onFavourite={() => bulk(allStarred ? "Removed from Favourites:" : "Added to Favourites:", (i) => api.toggleStar(i.id, !allStarred))}
+          onFavourite={() => batch(allStarred ? "Removed from Favourites:" : "Added to Favourites:", { favorite: !allStarred })}
           allStarred={allStarred}
           onDownload={() => { downloadAll(selectedItems()); clearSelection(); }}
           archived={archive}
-          onArchive={() => bulk(archive ? "Back in Photos:" : "Moved to Archive:", (i) => api.setPhotoMeta(i.id, { archived: !archive }))}
-          onTrash={() => (trashBlocked ? toast.error(trashBlocked) : bulk("Moved to Trash:", (i) => api.trashFile(i.id)))}
-          trashBlocked={trashBlocked}
+          onArchive={() => batch(archive ? "Back in Photos:" : "Moved to Archive:", { archived: !archive })}
+          onTrash={() => batch("Moved to Trash:", { trashed: true })}
           onAlbum={moveTo}
           onNewAlbum={() => setNewAlbum({ withSelection: true })}/>)}
+
+      <Dialog open={Boolean(confirmForever)} onOpenChange={(o) => !o && setConfirmForever(null)}>
+        <DialogContent className="gphotos sm:max-w-md">
+          <DialogHeader><DialogTitle>{confirmForever?.all ? "Empty trash?" : "Delete forever from Photos?"}</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            {confirmForever?.all ? "Everything in Trash leaves Photos for good." : `${selected.size === 1 ? "It leaves" : `${selected.size} items leave`} Photos for good.`} Their files stay in Files.
+          </p>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setConfirmForever(null)}>Cancel</Button>
+            <Button type="button" variant="destructive" onClick={() => (confirmForever?.all ? emptyTrash() : (setConfirmForever(null), batch("Deleted from Photos:", { removed: true })))}>
+              {confirmForever?.all ? "Empty trash" : "Delete forever"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <AddToDialog open={addTo} onOpenChange={setAddTo} onAlbum={(name) => { setAddTo(false); moveTo(name); }}/>
       <NewAlbumDialog open={Boolean(newAlbum)} onOpenChange={(o) => !o && setNewAlbum(null)} onCreate={createAlbum}/>
       <PhotosViewDialog open={viewDialog} onOpenChange={setViewDialog} view={view} onChange={setView}/>
-      {viewer && (<PhotosViewer items={viewer.items} index={viewer.index}
+      {viewer && (<PhotosViewer items={viewer.items} index={viewer.index} inTrash={inTrash}
           onClose={() => { setViewer(null); refresh(); }}
           onEdit={(item) => setEditing(item)}/>)}
       {editing && <PhotoEditor item={editing} onClose={(saved) => { setEditing(null); if (saved) refresh(); }}/>}

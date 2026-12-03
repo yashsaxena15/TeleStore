@@ -221,6 +221,18 @@ const PHOTOS = [
     { id: "ph2", file_name: "VID_0002.mp4", file_type: "document", file_size: 9_400_000, file_path: "/Home/Phone Backup/Camera", taken_at: new Date().toISOString(), modified_date: new Date().toISOString() },
     { id: "ph3", file_name: "IMG_0001.jpg", file_type: "photo", thumbnail: "THUMB1", file_size: 2_000_000, file_path: "/Home/Phone Backup/Camera", taken_at: "2025-01-03T10:00:00", modified_date: "2026-10-01T10:00:00" },
 ];
+// Photos' own flags (separate from Files' Starred and Trash): favourite, in Photos' Trash, or gone from Photos
+const PHOTO_FLAGS = new Map();
+const flagsOf = (id) => PHOTO_FLAGS.get(id) || {};
+const setPhotoFlags = (id, data) => {
+    const f = { ...flagsOf(id) };
+    if ("favorite" in data) f.photo_favorite = Boolean(data.favorite);
+    if ("archived" in data) f.archived = Boolean(data.archived);
+    if ("trashed" in data) f.photo_trashed = Boolean(data.trashed);
+    if (data.removed) { f.photo_removed = true; f.photo_trashed = false; }
+    PHOTO_FLAGS.set(id, f);
+};
+const photosWith = (test) => PHOTOS.map((f) => ({ ...f, ...flagsOf(f.id) })).filter((f) => !f.photo_removed && test(f));
 // Playlists: Liked music plus one of the user's, holding songs from /Home/Music
 const songById = (id) => FOLDERS["/Home/Music"].find((f) => String(f.id) === String(id));
 const PLAYLISTS = [];
@@ -391,7 +403,10 @@ const listFiles = (url) => {
     const p = (url.searchParams.get("path") || "/Home").replace(/\/+$/, "") || "/Home";
     const under = url.searchParams.get("under");
     // Photos: the backup, or one album (a folder in it); the backup folder itself lists its albums
-    const all = p === "all" && under?.startsWith("/Home/Phone Backup") ? PHOTOS.filter((f) => `${f.file_path}/`.startsWith(`${under}/`))
+    const all = p === "photos/favorites" ? photosWith((f) => f.photo_favorite && !f.photo_trashed)
+        : p === "photos/trash" ? photosWith((f) => f.photo_trashed)
+        : p === "archive" ? photosWith((f) => f.archived && !f.photo_trashed)
+        : p === "all" && under?.startsWith("/Home/Phone Backup") ? photosWith((f) => !f.photo_trashed && !f.archived && `${f.file_path}/`.startsWith(`${under}/`))
         : p === "/Home/Phone Backup" ? [{ id: "alb1", file_name: "Camera", file_type: "folder", file_path: "/Home/Phone Backup" }, { id: "alb2", file_name: "WhatsApp Images", file_type: "folder", file_path: "/Home/Phone Backup" }]
             : (FOLDERS[p] || []);
     const page = Number(url.searchParams.get("page") || 1);
@@ -420,6 +435,19 @@ const serveMedia = (req, res, name) => {
 
 const mutation = (req, res, url, body) => {
     requests.push({ method: req.method, path: url.pathname, body });
+    if (url.pathname === "/files/photos/batch") {
+        const data = JSON.parse(body || "{}");
+        if (!data.file_ids?.length) return send(res, 400, { detail: "Nothing selected" });
+        data.file_ids.forEach((id) => setPhotoFlags(id, data));
+        return send(res, 200, { changed: data.file_ids.length });
+    }
+    const photoMeta = /^\/files\/([^/]+)\/photo-meta$/.exec(url.pathname);
+    if (photoMeta && PHOTOS.some((f) => f.id === photoMeta[1])) {
+        const data = JSON.parse(body || "{}");
+        setPhotoFlags(photoMeta[1], data);
+        const f = flagsOf(photoMeta[1]);
+        return send(res, 200, { favorite: Boolean(f.photo_favorite), trashed: Boolean(f.photo_trashed), archived: Boolean(f.archived) });
+    }
     if (url.pathname === "/files/protection/unlock") {
         const data = JSON.parse(body || "{}");
         if (!data.file_id) return send(res, 422, { detail: "file_id is required" });
@@ -579,6 +607,7 @@ http.createServer((req, res) => {
                 resetDevices();
                 resetProtection();
                 resetShares();
+                PHOTO_FLAGS.clear();
                 UNLOCK = null;
                 SERVER = { archives_enabled: true, cloud_enabled: false };
                 MACHINES = freshMachines();

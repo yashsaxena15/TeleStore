@@ -91,6 +91,11 @@ export default {
   			sm: 'calc(var(--radius) - 4px)'
   		},
   		keyframes: {
+  			// The Photos viewer's thin "still loading" line
+  			'photos-loading': {
+  				'0%': { transform: 'translateX(-100%)' },
+  				'100%': { transform: 'translateX(300%)' }
+  			},
   			// Selecting an item: the check mark pops in (same feel as the Android app)
   			'select-pop': {
   				'0%': { transform: 'scale(0.5)' },
@@ -115,6 +120,7 @@ export default {
   			}
   		},
   		animation: {
+  			'photos-loading': 'photos-loading 1.1s ease-in-out infinite',
   			'select-pop': 'select-pop 0.28s cubic-bezier(.34,1.56,.64,1)',
   			'accordion-down': 'accordion-down 0.2s ease-out',
   			'accordion-up': 'accordion-up 0.2s ease-out'

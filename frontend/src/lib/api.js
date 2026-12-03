@@ -261,6 +261,9 @@ export const api = {
     getPhotoInfo: (fileId) => request(`/files/${encodeURIComponent(fileId)}/photo-info`, { timeout: 30000, fallback: "Couldn't read the photo details" }),
     // Photos' own details: { archived }, { caption }, { taken_at }, { place, latitude, longitude },
     // { duration }; only the fields sent change
+    // One change for a selection in Photos: { favorite }, { archived }, { trashed } (Photos' own
+    // Trash; the files stay in Files) or { removed } (delete forever from Photos). Answers { changed }
+    photosBatch: (fileIds, fields) => post('/files/photos/batch', { file_ids: fileIds, ...fields }, { fallback: "Couldn't change them" }),
     setPhotoMeta: (fileId, fields) => post(`/files/${encodeURIComponent(fileId)}/photo-meta`, fields, { fallback: "Couldn't save that" }),
     // Moves one file into a folder (an album is a folder in the phone backup)
     moveFile: (fileId, targetPath) => post('/files/move', { file_id: fileId, target_path: targetPath }, { fallback: "Couldn't move it" }),

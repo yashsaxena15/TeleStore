@@ -4,6 +4,11 @@ import { getApiBaseUrl, fetchWithTimeout } from "@/lib/api";
 import { canPreview, firstStage } from "./lib/previews";
 // Loaded pictures (object URLs), by Telegram thumbnail id or "preview:<file id>"
 const thumbnailCache = new Map();
+/** The picture the grid already loaded for [item] (a thumbnail or preview), or null: the Photos
+ * viewer shows it at once while the full photo loads. */
+export function cachedPicture(item) {
+    return (item?.thumbnail && thumbnailCache.get(item.thumbnail)) || (item?.id && thumbnailCache.get(`preview:${item.id}`)) || null;
+}
 // Two queues: Telegram thumbnails are quick; previews may be made from the original on the
 // server (HEIC, big photos, videos without a thumbnail), so they get fewer slots and more time
 const QUEUES = {

@@ -56,8 +56,13 @@ class PlaybackQueue {
     fun openPhotos(items: List<FileItem>, index: Int) = openPhotoSources(items.map { PhotoSource(it) }, index)
 
     /** The Photos timeline: photos on the phone mixed with backed-up ones. */
-    fun openPhotoSources(sources: List<PhotoSource>, index: Int) {
+    /** Where the viewer's photos came from in Photos (Trash offers Restore and Delete forever). */
+    var photoCollection: com.backendforge.telestore.core.PhotoCollection? = null
+        private set
+
+    fun openPhotoSources(sources: List<PhotoSource>, index: Int, collection: com.backendforge.telestore.core.PhotoCollection? = null) {
         photos = sources
         photoIndex = index
+        photoCollection = collection
     }
 }

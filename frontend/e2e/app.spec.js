@@ -942,12 +942,75 @@ test.describe("photos", () => {
         await expect(page.getByRole("button", { name: "Cancel selection of 2" })).toBeVisible();
         await page.getByRole("toolbar", { name: "2 selected" }).getByRole("button", { name: "Favourite" }).click();
         await expect(page.getByText("Added to Favourites: 2 items")).toBeVisible();
-        const stars = (await mutations(request)).filter((r) => r.path === "/files/star").map((r) => JSON.parse(r.body).file_id);
-        expect(stars.sort()).toEqual(["ph1", "ph2"]);
+        // Photos' own Favourites, in one request (Files' Starred is untouched)
+        const sent = await mutations(request);
+        expect(sent.filter((r) => r.path === "/files/star")).toEqual([]);
+        const batch = sent.filter((r) => r.path === "/files/photos/batch").map((r) => JSON.parse(r.body));
+        expect(batch).toHaveLength(1);
+        expect(batch[0].file_ids.sort()).toEqual(["ph1", "ph2"]);
+        expect(batch[0].favorite).toBe(true);
+        // …and they show in Favourites, as photos
+        await page.getByRole("button", { name: "Collections" }).click();
+        await page.getByRole("button", { name: "Favourites" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Favourites" })).toBeVisible();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(2);
+        await page.getByRole("button", { name: "Back to Photos" }).click();
         await page.getByRole("button", { name: "Select Today" }).click();
         await expect(page.getByRole("toolbar", { name: /selected$/ })).toBeVisible();
         await page.keyboard.press("Escape");
         await expect(page.getByRole("heading", { level: 1, name: "Photos" })).toBeVisible();
+    });
+
+    test("Trash in Photos is its own: restore, or delete forever from Photos", async ({ page, request }) => {
+        await page.goto("/photos");
+        await page.getByRole("button", { name: "Select IMG_0003.HEIC" }).click();
+        await page.getByRole("toolbar", { name: "1 selected" }).getByRole("button", { name: "Trash" }).click();
+        await expect(page.getByText("Moved to Trash: 1 item")).toBeVisible();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(2);
+        // Photos' Trash, not Files' (the file stays in Files)
+        const sent = await mutations(request);
+        expect(sent.filter((r) => r.path === "/files/trash")).toEqual([]);
+        // Collections › Trash shows it as a photo, with how long it stays
+        await page.getByRole("button", { name: "Collections" }).click();
+        await page.locator(".gphotos").getByRole("button", { name: "Trash", exact: true }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Trash" })).toBeVisible();
+        await expect(page.getByText("Items in Trash leave Photos after 30 days. Their files stay in Files.")).toBeVisible();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(1);
+        await page.getByRole("button", { name: "Select IMG_0003.HEIC" }).click();
+        await page.getByRole("toolbar", { name: "1 selected" }).getByRole("button", { name: "Restore" }).click();
+        await expect(page.getByText("Nothing in Trash")).toBeVisible();
+        // Trash it again, then Empty trash: gone from Photos for good
+        await page.getByRole("button", { name: "Back to Photos" }).click();
+        await page.getByRole("button", { name: "Select IMG_0001.jpg" }).click();
+        await page.getByRole("toolbar", { name: "1 selected" }).getByRole("button", { name: "Trash" }).click();
+        await page.getByRole("button", { name: "Collections" }).click();
+        await page.locator(".gphotos").getByRole("button", { name: "Trash", exact: true }).click();
+        await page.getByRole("button", { name: "Empty trash" }).click();
+        await page.getByRole("dialog").getByRole("button", { name: "Empty trash" }).click();
+        await expect(page.getByText("Nothing in Trash")).toBeVisible();
+        const removed = (await mutations(request)).filter((r) => r.path === "/files/photos/batch").map((r) => JSON.parse(r.body)).find((b) => b.removed);
+        expect(removed.file_ids).toEqual(["ph3"]);
+    });
+
+    test("the viewer zooms smoothly with the wheel and a double-click, and shows the thumbnail first", async ({ page }) => {
+        await page.goto("/photos");
+        await expect(page.getByTestId("photo-tile").locator("img")).toHaveCount(3);
+        await page.getByTestId("photo-tile").nth(2).click();
+        const viewer = page.getByRole("dialog", { name: "IMG_0001.jpg" });
+        await expect(viewer).toBeVisible();
+        // No big spinner while it loads
+        await expect(viewer.locator(".animate-spin")).toHaveCount(0);
+        const layer = viewer.locator(".will-change-transform");
+        const box = await viewer.boundingBox();
+        await page.mouse.move(box.x + box.width / 2 + 100, box.y + box.height / 2);
+        await page.mouse.wheel(0, -300);
+        await expect.poll(async () => (await layer.getAttribute("style")) || "").toMatch(/scale\((1\.[1-9]|[2-6])/);
+        // Double-click when zoomed: back to the whole photo
+        await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+        await expect.poll(async () => (await layer.getAttribute("style")) || "").toContain("scale(1)");
+        // Double-click again: zoomed in on that spot
+        await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+        await expect.poll(async () => (await layer.getAttribute("style")) || "").toContain("scale(2.5)");
     });
 
     test("@phone Photos is in the More sheet", async ({ page }) => {

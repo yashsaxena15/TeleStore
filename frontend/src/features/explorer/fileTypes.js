@@ -90,6 +90,10 @@ export const apiFileToFileItem = (apiFile) => {
         shared: Boolean(apiFile.shared),
         // Photos: in the Archive, the owner's caption and place, and a video's length (seconds)
         archived: Boolean(apiFile.archived),
+        // Photos' own Favourites and Trash (separate from Files' Starred and Trash)
+        photoFavorite: Boolean(apiFile.photo_favorite),
+        photoTrashed: Boolean(apiFile.photo_trashed),
+        photoTrashedAt: serverTime(apiFile.photo_trashed_at),
         photoCaption: apiFile.caption || null,
         place: apiFile.place || null,
         duration: typeof apiFile.duration === 'number' ? apiFile.duration : null,

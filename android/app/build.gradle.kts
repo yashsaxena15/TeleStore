@@ -125,4 +125,6 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.coil.network.okhttp)
     implementation(libs.coil.video)
+    implementation(libs.telephoto.coil)
+    implementation(libs.telephoto.zoomable)
 }
