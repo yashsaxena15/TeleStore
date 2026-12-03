@@ -1,7 +1,6 @@
 package com.backendforge.telestore.ui.components
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -30,7 +28,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -123,24 +120,14 @@ fun FolderPickerSheet(
                 }
             }
 
-            // Breadcrumbs
+            // The path, folding its middle into "…" when long (like Google Drive)
             val crumbs = remember(currentPath) { FolderPaths.crumbs(currentPath) }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                crumbs.forEachIndexed { index, (label, path) ->
-                    val isLast = index == crumbs.lastIndex
-                    SuggestionChip(
-                        onClick = { if (!isLast) currentPath = path },
-                        label = { Text(label) },
-                        enabled = !isLast,
-                    )
-                }
-            }
+            PathBar(
+                crumbs = crumbs,
+                onOpen = { currentPath = it },
+                actions = listOf(PathAction("New folder here", Icons.Default.CreateNewFolder) { showNewFolderDialog = true }),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            )
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 4.dp),

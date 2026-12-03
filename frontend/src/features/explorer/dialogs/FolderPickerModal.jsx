@@ -6,6 +6,7 @@ import { Folder, FolderOpen, FolderPlus, ChevronRight, ArrowLeft, Check, Loader2
 import { api } from "@/lib/api";
 import { toast } from "sonner";
 import { FolderIcon } from "../items/FolderIcon";
+import { PathBar } from "@/components/layout/PathBar";
 const ROOTS = [
     { path: "/Home", key: "Home", label: "Home", icon: HardDrive },
     { path: "/Vault", key: "Vault", label: "Private Vault", icon: ShieldCheck },
@@ -144,24 +145,14 @@ export const FolderPickerModal = ({ isOpen, onClose, currentSelectedPath, onSele
 
         {/* Breadcrumb Navigation & Action Bar */}
         <div className="px-5 py-2.5 bg-muted/20 border-b border-border/50 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 min-w-0 overflow-x-auto text-xs py-0.5 custom-scrollbar">
+          <div className="flex items-center gap-1 min-w-0 flex-1 text-xs py-0.5">
             <Button type="button" variant="ghost" size="icon" disabled={!canGoUp} onClick={handleGoUp} className="h-7 w-7 rounded-md shrink-0 text-muted-foreground hover:text-foreground" title="Go to parent folder" aria-label="Go to parent folder">
               <ArrowLeft className="w-3.5 h-3.5"/>
             </Button>
 
-            <div className="flex items-center gap-1 shrink-0 font-medium">
-              {pathParts.map((part, idx) => {
-            const isLast = idx === pathParts.length - 1;
-            return (<React.Fragment key={idx}>
-                    {idx > 0 && <ChevronRight className="w-3 h-3 text-muted-foreground/50 shrink-0"/>}
-                    <button type="button" onClick={() => handleBreadcrumbClick(idx, pathParts)} className={`px-1.5 py-0.5 rounded transition-colors truncate max-w-[120px] ${isLast
-                    ? "text-primary font-semibold bg-primary/10 cursor-default"
-                    : "text-muted-foreground hover:text-foreground hover:underline"}`}>
-                      {part}
-                    </button>
-                  </React.Fragment>);
-        })}
-            </div>
+            {/* The path, collapsing its middle folders into "…" when long (like Google Drive) */}
+            <PathBar size="sm" label="Folder path" segments={pathParts} onNavigate={(idx) => handleBreadcrumbClick(idx, pathParts)} className="flex-1 font-medium"
+              currentMenu={[{ id: "new-folder", label: "New folder here", icon: FolderPlus, onSelect: () => setIsCreatingFolder(true) }]}/>
           </div>
 
           <Button type="button" variant="outline" size="sm" onClick={() => setIsCreatingFolder(!isCreatingFolder)} className="h-7 px-2 text-xs gap-1 shrink-0 border-border/70 hover:bg-accent">

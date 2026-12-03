@@ -23,6 +23,35 @@ test.beforeEach(async ({ request, page }) => {
 });
 
 test.describe("navigation", () => {
+    const DEEP = ["My Drive", "Games", "Open World", "Rockstar Games", "Grand Theft Auto 6", "Setup Files", "Grand Theft Auto VI [FitGirl Repack]"];
+    test("a long path collapses its middle folders into a menu, like Google Drive", async ({ page }) => {
+        await page.goto("/" + DEEP.map(encodeURIComponent).join("/"));
+        const path = page.getByRole("navigation", { name: "Breadcrumb" });
+        await expect(path.getByRole("button", { name: /Grand Theft Auto VI \[FitGirl Repack\]/ })).toBeVisible();
+        await expect(path.getByRole("button", { name: "Home" })).toBeVisible();
+        // The folders in between wait in "…"
+        await path.getByRole("button", { name: /more folders? in the path/ }).click();
+        await expect(page.getByRole("menuitem", { name: "Games", exact: true })).toBeVisible();
+        await page.getByRole("menuitem", { name: "Games", exact: true }).click();
+        await expect(page).toHaveURL(/\/My%20Drive\/Games$/);
+    });
+
+    test("the current folder's ▾ menu has its actions", async ({ page }) => {
+        await page.goto("/Movies");
+        await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("button", { name: /Movies/ }).click();
+        await expect(page.getByRole("menuitem", { name: "New folder" })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "Copy link to this folder" })).toBeVisible();
+        await page.getByRole("menuitem", { name: "Folder details" }).click();
+        await expect(page.getByRole("menuitem")).toHaveCount(0);
+    });
+
+    test("@phone tapping the folder's name shows its path", async ({ page }) => {
+        await page.goto("/" + DEEP.map(encodeURIComponent).join("/"));
+        await page.getByRole("button", { name: /path and folder actions/ }).click();
+        await page.getByRole("menuitem", { name: "Rockstar Games" }).click();
+        await expect(page).toHaveURL(/\/Rockstar%20Games$/);
+    });
+
     test("sidebar opens every page and the address follows", async ({ page }) => {
         await page.goto("/");
         await expect(row(page, "Movies")).toBeVisible();
