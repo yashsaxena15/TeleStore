@@ -61,7 +61,10 @@ import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MobileOff
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PhotoAlbum
@@ -98,6 +101,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -125,11 +129,14 @@ import com.backendforge.telestore.core.TeleStoreApi
 import com.backendforge.telestore.data.AppContainer
 import com.backendforge.telestore.data.FileCache
 import com.backendforge.telestore.data.PhotoSource
+import com.backendforge.telestore.ui.components.PrivateWhile
 import com.backendforge.telestore.ui.components.pullDownOffset
 import com.backendforge.telestore.ui.components.pullDownToClose
 import com.backendforge.telestore.ui.components.rememberOpenElsewhere
 import com.backendforge.telestore.ui.components.rememberPullDownState
+import com.backendforge.telestore.ui.photos.LockGuardDialog
 import com.backendforge.telestore.ui.photos.PhotosTheme
+import com.backendforge.telestore.ui.photos.rememberLockGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -243,6 +250,15 @@ fun PhotoViewerScreen(
     }
 
     val inTrash = fromCollection == PhotoCollection.TRASH
+    // The Locked folder: view, share or move out only, and no screenshots
+    val inLocked = fromCollection == PhotoCollection.LOCKED
+    PrivateWhile(inLocked)
+    val lockGuard = rememberLockGuard(container) { toast(it) }
+    fun moveToLocked(source: PhotoSource) = serverAction(source) { item ->
+        api.lockedMove(listOf(item), locked = true)
+        replace(source, null)
+        toast("Moved to Locked folder")
+    }
     var confirmForever by remember { mutableStateOf<PhotoSource?>(null) }
 
     /** ★: Photos' own Favourites in Photos, Files' Starred in TeleStore's viewer. Returns the updated item. */
@@ -301,8 +317,9 @@ fun PhotoViewerScreen(
             } else {
                 ZoomableImage(
                     url = remember(source) { mediaUrl(source, api, offlineCopy) },
-                    // A photo on this phone loads at once; one from TeleStore shows its thumbnail first
-                    placeholder = remember(source) { if (source.localUri == null) posterOf(source, api) else null },
+                    // Shown (and zoomable) while the full photo loads: a phone photo's quick
+                    // screen-sized copy, or a TeleStore one's thumbnail from the grid
+                    placeholder = remember(source) { source.localUri?.toString() ?: posterOf(source, api) },
                     active = page == pager.currentPage,
                     onZoomChanged = { if (page == pager.currentPage) zoomed = it },
                     onTap = onTap,
@@ -335,7 +352,7 @@ fun PhotoViewerScreen(
                 }
                 val starred = current.item?.let { if (photosMode) it.photoFavorite else it.starred } == true
                 // Someone else's shared photo: view, share and download only; Trash: restore first
-                if (current.item?.fromShare != true && !inTrash) IconButton(onClick = {
+                if (current.item?.fromShare != true && !inTrash && !inLocked) IconButton(onClick = {
                     serverAction(current) { item -> replace(current, current.copy(item = favourite(item, !starred))) }
                 }) {
                     Icon(if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline, contentDescription = if (starred) "Remove from Favourites" else "Add to Favourites", tint = Color.White)
@@ -346,7 +363,13 @@ fun PhotoViewerScreen(
                         expanded = menu,
                         source = current,
                         onDismiss = { menu = false },
+                        locked = inLocked,
                         onAbout = { details = current },
+                        onLens = { withUri(current) { uri, mime -> lens(context, uri, mime) } },
+                        // Photos only (TeleStore's own viewer has the vault instead); backed-up photos
+                        onLock = if (photosMode && current.item != null && current.item.fromShare != true && !inTrash) {
+                            { lockGuard.run { moveToLocked(current) } }
+                        } else null,
                         onArchive = {
                             serverAction(current) { item ->
                                 api.setArchived(item, !item.archived)
@@ -390,7 +413,13 @@ fun PhotoViewerScreen(
                     }
                     BarAction(Icons.Outlined.DeleteForever, "Delete") { confirmForever = current }
                 } else BarAction(Icons.Outlined.Share, "Share") { share(current) }
-                if (current.item?.fromShare != true && !inTrash) {
+                if (inLocked) BarAction(Icons.Outlined.LockOpen, "Move out") {
+                    serverAction(current) { item ->
+                        api.lockedMove(listOf(item), locked = false)
+                        replace(current, null)
+                        toast("Moved out of Locked folder")
+                    }
+                } else if (current.item?.fromShare != true && !inTrash) {
                     onEdit?.let { edit -> BarAction(Icons.Outlined.Tune, "Edit") { edit(current) } }
                     BarAction(Icons.Filled.Add, "Add to") { if (current.item != null) addTo = current else toast("Back this up first: it's only on this phone.") }
                     BarAction(Icons.Outlined.Delete, "Trash") { trash(current) }
@@ -432,6 +461,7 @@ fun PhotoViewerScreen(
             dismissButton = { TextButton(onClick = { confirmForever = null }) { Text("Cancel") } },
         )
     }
+    LockGuardDialog(lockGuard, container)
     addTo?.let { source ->
         AddToSheet(
             container = container,
@@ -456,13 +486,19 @@ fun PhotoViewerScreen(
     }
 }
 
-/** The ⋮ menu (Google Photos' order): About, then Archive, Use as, Slideshow, Cast, Delete from device, Print. */
+/**
+ * The ⋮ menu (Google Photos' order): About and Google Lens, then Archive, Move to Locked folder,
+ * Use as, Slideshow, Cast, Delete from device, Print. In the Locked folder: About and Slideshow.
+ */
 @Composable
 private fun ViewerMenu(
     expanded: Boolean,
     source: PhotoSource,
+    locked: Boolean,
     onDismiss: () -> Unit,
     onAbout: () -> Unit,
+    onLens: () -> Unit,
+    onLock: (() -> Unit)?,
     onArchive: () -> Unit,
     onUseAs: () -> Unit,
     onSlideshow: () -> Unit,
@@ -473,18 +509,24 @@ private fun ViewerMenu(
     fun pick(action: () -> Unit) = { onDismiss(); action() }
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = Color.Black) {
         MenuRow(Icons.Outlined.Info, "About", pick(onAbout))
-        HorizontalDivider(color = Color(0xFF46464F))
-        // Archive is the owner's: not for someone else's shared photo
-        if (source.item != null && !source.item.fromShare) {
-            if (source.item.archived) MenuRow(Icons.Outlined.Unarchive, "Unarchive", pick(onArchive))
-            else MenuRow(Icons.Outlined.Archive, "Archive", pick(onArchive))
+        if (locked) {
+            MenuRow(Icons.Outlined.Slideshow, "Slideshow", pick(onSlideshow))
+        } else {
+            if (!source.video) MenuRow(Icons.Outlined.ImageSearch, "Google Lens", pick(onLens))
+            HorizontalDivider(color = Color(0xFF46464F))
+            // Archive is the owner's: not for someone else's shared photo
+            if (source.item != null && !source.item.fromShare) {
+                if (source.item.archived) MenuRow(Icons.Outlined.Unarchive, "Unarchive", pick(onArchive))
+                else MenuRow(Icons.Outlined.Archive, "Archive", pick(onArchive))
+            }
+            onLock?.let { MenuRow(Icons.Outlined.Lock, "Move to Locked folder", pick(it)) }
+            if (!source.video) MenuRow(Icons.AutoMirrored.Outlined.OpenInNew, "Use as", pick(onUseAs))
+            MenuRow(Icons.Outlined.Slideshow, "Slideshow", pick(onSlideshow))
+            MenuRow(Icons.Outlined.Cast, "Cast", pick(onCast))
+            // Only a phone copy that is safe in TeleStore (Trash covers the rest)
+            if (source.localUri != null && source.backedUp) MenuRow(Icons.Outlined.MobileOff, "Delete from device", pick(onDeleteFromDevice))
+            if (!source.video) MenuRow(Icons.Outlined.Print, "Print", pick(onPrint))
         }
-        if (!source.video) MenuRow(Icons.AutoMirrored.Outlined.OpenInNew, "Use as", pick(onUseAs))
-        MenuRow(Icons.Outlined.Slideshow, "Slideshow", pick(onSlideshow))
-        MenuRow(Icons.Outlined.Cast, "Cast", pick(onCast))
-        // Only a phone copy that is safe in TeleStore (Trash covers the rest)
-        if (source.localUri != null && source.backedUp) MenuRow(Icons.Outlined.MobileOff, "Delete from device", pick(onDeleteFromDevice))
-        if (!source.video) MenuRow(Icons.Outlined.Print, "Print", pick(onPrint))
     }
 }
 
@@ -542,6 +584,19 @@ private fun SheetLine(icon: ImageVector, label: String, onClick: () -> Unit) {
         Icon(icon, contentDescription = null)
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 20.dp))
     }
+}
+
+/** Google Lens on the photo: the Lens app, else the Google app's Lens; neither, a note. */
+private fun lens(context: Context, uri: Uri, mime: String) {
+    val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    for (app in listOf("com.google.ar.lens", "com.google.android.googlequicksearchbox")) {
+        try {
+            context.startActivity(Intent(send).setPackage(app))
+            return
+        } catch (_: ActivityNotFoundException) {
+        }
+    }
+    Toast.makeText(context, "Google Lens isn't on this phone.", Toast.LENGTH_SHORT).show()
 }
 
 /** Screen mirroring to a TV or other screen (Android's own cast). */
@@ -638,7 +693,9 @@ private fun VideoPage(url: String, poster: String?, api: TeleStoreApi, active: B
         onDispose { player.removeListener(listener) }
     }
     val zoom = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 4f))
-    LaunchedEffect(videoSize) { zoom.setContentLocation(ZoomableContentLocation.scaledInsideAndCenterAligned(videoSize)) }
+    // Until the video says its size, its still frame's: so the first pinch zooms straight away
+    var posterSize by remember { mutableStateOf<Size?>(null) }
+    LaunchedEffect(videoSize, posterSize) { zoom.setContentLocation(ZoomableContentLocation.scaledInsideAndCenterAligned(videoSize ?: posterSize)) }
     LaunchedEffect(active) { if (!active) zoom.resetZoom(withAnimation = false) }
     val zoomed = (zoom.zoomFraction ?: 0f) > 0.01f
     LaunchedEffect(zoomed, active) { if (active) onZoomChanged(zoomed) }
@@ -664,7 +721,10 @@ private fun VideoPage(url: String, poster: String?, api: TeleStoreApi, active: B
             )
             // Its still frame until the first frame plays (no spinner, like Google Photos)
             if (!firstFrame && poster != null) {
-                AsyncImage(model = poster, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                AsyncImage(
+                    model = poster, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+                    onSuccess = { posterSize = it.painter.intrinsicSize },
+                )
             }
         }
         if (active && !firstFrame) SlowLoadingLine(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 4.dp))
@@ -707,10 +767,16 @@ private fun VideoPage(url: String, poster: String?, api: TeleStoreApi, active: B
  * when zoomed in (big photos load in tiles), and a pan that hands over to the next photo at the
  * edge. While the full photo loads, the grid's thumbnail shows in its place (no spinner); a thin
  * line only appears if it takes more than a second.
+ *
+ * The thumbnail zooms too: Telephoto only zooms once the full photo is in, so the first pinch on
+ * a photo still loading used to do nothing. The thumbnail shares the photo's zoom, so a zoom
+ * started on it carries on, sharper, when the full photo arrives.
  */
 @Composable
 private fun ZoomableImage(url: String, placeholder: String?, active: Boolean, onZoomChanged: (Boolean) -> Unit, onTap: () -> Unit) {
     val zoom = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 6f))
+    // The thumbnail's size, for where it sits on screen until the full photo takes over
+    var placeholderSize by remember { mutableStateOf<Size?>(null) }
     val state = rememberZoomableImageState(zoom)
     var failed by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -727,9 +793,30 @@ private fun ZoomableImage(url: String, placeholder: String?, active: Boolean, on
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val loaded = state.isImageDisplayed
-        // The thumbnail (already on the phone from the grid) until the full photo is in
+        // The thumbnail (already on the phone from the grid) until the full photo is in, zoomable
         if (placeholder != null && !loaded) {
-            AsyncImage(model = placeholder, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            LaunchedEffect(placeholderSize) {
+                placeholderSize?.let { zoom.setContentLocation(ZoomableContentLocation.scaledInsideAndCenterAligned(it)) }
+            }
+            Box(
+                Modifier.fillMaxSize()
+                    .zoomable(zoom, onClick = { onTap() })
+                    // Telephoto stops drawing the zoom itself once it starts loading the full
+                    // photo in tiles; the thumbnail then follows the zoom here
+                    .then(if (zoom.autoApplyTransformations) Modifier else Modifier.graphicsLayer {
+                        val t = zoom.contentTransformation
+                        scaleX = t.scale.scaleX
+                        scaleY = t.scale.scaleY
+                        translationX = t.offset.x
+                        translationY = t.offset.y
+                        transformOrigin = t.transformOrigin
+                    }),
+            ) {
+                AsyncImage(
+                    model = placeholder, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+                    onSuccess = { placeholderSize = it.painter.intrinsicSize },
+                )
+            }
         }
         ZoomableAsyncImage(
             model = request,

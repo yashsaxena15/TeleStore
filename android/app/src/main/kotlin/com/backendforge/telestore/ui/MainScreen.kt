@@ -46,7 +46,12 @@ import com.backendforge.telestore.ui.vault.VaultViewModel
 import com.backendforge.telestore.ui.links.AddLinkScreen
 import com.backendforge.telestore.ui.links.CloudOffScreen
 import com.backendforge.telestore.ui.links.AddLinkViewModel
+import com.backendforge.telestore.ui.photos.AlbumsScreen
 import com.backendforge.telestore.ui.photos.CollectionsScreen
+import com.backendforge.telestore.ui.photos.DeviceFoldersScreen
+import com.backendforge.telestore.ui.photos.LockedFolderScreen
+import com.backendforge.telestore.ui.photos.LockedViewModel
+import com.backendforge.telestore.ui.photos.PhoneFolderScreen
 import com.backendforge.telestore.ui.photos.BackupScreen
 import com.backendforge.telestore.ui.photos.PhotosScreen
 import com.backendforge.telestore.ui.photos.PhotosTheme
@@ -58,7 +63,7 @@ import com.backendforge.telestore.ui.photos.PhotoCollectionViewModel
 import com.backendforge.telestore.core.PhotoCollection
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.PhotoAlbum
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import com.backendforge.telestore.data.AppKind
@@ -165,12 +170,14 @@ private const val ROUTE_DOCUMENT = "document"
 private const val ROUTE_ARCHIVE = "archive"
 
 private const val ROUTE_ALBUMS = "photos_albums"
+private val COLLECTION_ROUTES = listOf("photos_collection", "photos_album_list", "photos_device", "photos_locked")
 private const val ROUTE_SONGS = "music_songs"
 
 private enum class MainTab(val title: String, val icon: ImageVector, val graphRoute: String) {
     HOME("Home", Icons.Default.Home, "home_graph"),
     PHOTOS("Photos", Icons.Default.PhotoLibrary, "photos_graph"),
-    ALBUMS("Albums", Icons.Default.PhotoAlbum, ROUTE_ALBUMS),
+    /** TeleStore - Photos' Collections (Google Photos' second tab): Favourites, Albums, Locked… */
+    ALBUMS("Collections", Icons.Default.Collections, ROUTE_ALBUMS),
     SONGS("Songs", Icons.Default.MusicNote, ROUTE_SONGS),
     PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.QueueMusic, ROUTE_PLAYLISTS),
     FILES("Files", Icons.Default.Folder, "files_graph"),
@@ -208,6 +215,8 @@ fun MainScreen(
     val tabs = MainTab.of(kind)
     val routeTab = when {
         currentRoute == ROUTE_ALBUMS && kind == AppKind.PHOTOS -> MainTab.ALBUMS
+        // What Collections opens keeps Collections lit
+        kind == AppKind.PHOTOS && COLLECTION_ROUTES.any { currentRoute.startsWith(it) } -> MainTab.ALBUMS
         currentRoute == ROUTE_SONGS -> MainTab.SONGS
         currentRoute == ROUTE_PLAYLISTS && kind == AppKind.MUSIC -> MainTab.PLAYLISTS
         currentRoute.startsWith("home_") -> MainTab.HOME
@@ -817,18 +826,60 @@ fun MainScreen(
                         PhotosTheme {
                             CollectionsScreen(
                                 container,
-                                onBack = { navController.popBackStack() },
-                                onOpenCollection = { collection, albumPath, title ->
+                                onOpenCollection = { collection, path, title ->
                                     navController.navigate(
-                                        "photos_collection?kind=${collection.name}&path=${Uri.encode(albumPath.orEmpty())}&name=${Uri.encode(title)}",
+                                        "photos_collection?kind=${collection.name}&path=${Uri.encode(path.orEmpty())}&name=${Uri.encode(title)}",
                                     )
                                 },
-                                onOpenPhotos = { sources, index ->
-                                    container.playback.openPhotoSources(sources, index)
-                                    navController.navigate(ROUTE_PHOTOS)
-                                },
+                                onOpenAlbums = { navController.navigate("photos_album_list") },
+                                onOpenDevice = { navController.navigate("photos_device") },
+                                onOpenLocked = { navController.navigate("photos_locked") },
                             )
                         }
+                    }
+                    composable("photos_album_list") {
+                        AlbumsScreen(
+                            container,
+                            onBack = { navController.popBackStack() },
+                            onOpenAlbum = { path, name ->
+                                navController.navigate("photos_collection?kind=${PhotoCollection.ALBUM.name}&path=${Uri.encode(path)}&name=${Uri.encode(name)}")
+                            },
+                        )
+                    }
+                    composable("photos_device") {
+                        DeviceFoldersScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenFolder = { folder -> navController.navigate("photos_device_folder?id=${Uri.encode(folder.id)}&name=${Uri.encode(folder.name)}") },
+                        )
+                    }
+                    composable(
+                        route = "photos_device_folder?id={id}&name={name}",
+                        arguments = listOf(
+                            navArgument("id") { type = NavType.StringType; defaultValue = "" },
+                            navArgument("name") { type = NavType.StringType; defaultValue = "" },
+                        ),
+                    ) { backStackEntry ->
+                        PhoneFolderScreen(
+                            folderId = backStackEntry.arguments?.getString("id").orEmpty(),
+                            title = backStackEntry.arguments?.getString("name").orEmpty(),
+                            onBack = { navController.popBackStack() },
+                            onOpenPhotos = { sources, index ->
+                                container.playback.openPhotoSources(sources, index)
+                                navController.navigate(ROUTE_PHOTOS)
+                            },
+                        )
+                    }
+                    composable("photos_locked") {
+                        val vm: LockedViewModel = viewModel(key = "photos-locked-${session.token}") { LockedViewModel(container) }
+                        LockedFolderScreen(
+                            vm = vm,
+                            container = container,
+                            onBack = { navController.popBackStack() },
+                            onOpenPhotos = { sources, index ->
+                                container.playback.openPhotoSources(sources, index, PhotoCollection.LOCKED)
+                                navController.navigate(ROUTE_PHOTOS)
+                            },
+                        )
                     }
                     composable(
                         route = "photos_collection?kind={kind}&path={path}&name={name}",
