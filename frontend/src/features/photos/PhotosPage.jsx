@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Archive, ArrowLeft, Check, Download, FolderInput, FolderPlus, Images, LayoutDashboard, LayoutGrid, Grid3x3, Layers, Library, Loader2,
-    MoreVertical, PlayCircle, Plus, RotateCcw, Share2, Star, Trash2, Upload, X,
+    Lock, LockOpen, MoreVertical, PlayCircle, Plus, RotateCcw, Share2, Star, Trash2, Upload, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -31,7 +31,8 @@ import { downloadItem, mediaUrl } from "./media";
 import { PhotosMenu } from "./PhotosMenu";
 import { PhotosViewer, AddToDialog } from "./PhotosViewer";
 import { PhotoEditor } from "./PhotoEditor";
-import { Collections } from "./Collections";
+import { AlbumCover, AlbumsPage, Collections, useAlbums } from "./Collections";
+import { LOCKED_STATUS_KEY, LockedPinPanel, useMoveToLocked } from "./LockedFolder";
 
 const PAGE_SIZE = 200;
 const LONG_PRESS_MS = 450;
@@ -184,15 +185,11 @@ const TrashSheet = ({ count, onRestore, onDeleteForever }) => (<div className="a
   </div>);
 
 /** The sheet at the bottom while photos are selected: actions, then "Add to album" with covers. */
-const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDownload, onArchive, archived, onTrash, onAlbum, onNewAlbum }) => {
-    const albums = useQuery({
-        queryKey: ["photos", "albums", PHOTOS_FOLDER],
-        queryFn: async () => (await api.fetchFiles(PHOTOS_FOLDER, 1, 500)).files.filter((f) => f.file_type === "folder").map((f) => f.file_name).sort((a, b) => a.localeCompare(b)),
-        staleTime: 60_000,
-    });
+const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDownload, onArchive, archived, onTrash, onLock, onAlbum, onNewAlbum }) => {
+    const albums = useAlbums();
     const actions = [
         [Share2, "Share", onShare], [Plus, "Add to album", onAddTo], [Star, allStarred ? "Unfavourite" : "Favourite", onFavourite],
-        [Download, "Download", onDownload], [Archive, archived ? "Unarchive" : "Archive", onArchive], [Trash2, "Trash", onTrash],
+        [Download, "Download", onDownload], [Archive, archived ? "Unarchive" : "Archive", onArchive], [Lock, "Move to Locked folder", onLock], [Trash2, "Trash", onTrash],
     ];
     return (<div className="absolute inset-x-0 bottom-0 z-20 rounded-t-[28px] bg-card shadow-2xl animate-in slide-in-from-bottom duration-200" role="toolbar" aria-label={`${count} selected`}>
       <div className="mx-auto mt-3 mb-2 h-1 w-8 rounded-full bg-muted-foreground/40" aria-hidden="true"/>
@@ -213,31 +210,38 @@ const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDo
           <span className="block mt-1.5 text-sm">New album</span>
         </button>
         {albums.data?.map((name) => (<button key={name} type="button" onClick={() => onAlbum(name)} className="shrink-0 w-28 text-left">
-            <AlbumCover name={name}/>
+            <AlbumCover name={name} className="w-28 h-28 rounded-2xl"/>
             <span className="block mt-1.5 text-sm truncate">{name}</span>
           </button>))}
       </div>
     </div>);
 };
 
-const AlbumCover = ({ name }) => {
-    const cover = useQuery({
-        queryKey: ["photos", "cover", name],
-        queryFn: async () => {
-            const res = await api.fetchMedia(`${PHOTOS_FOLDER}/${name}`, 1, 1);
-            return res.files?.[0] ? apiFileToFileItem(res.files[0]) : null;
-        },
-        staleTime: 5 * 60_000,
-    });
-    return (<span className="block w-28 h-28 rounded-2xl overflow-hidden bg-muted">
-      {cover.data ? <Thumbnail item={cover.data} size="fill"/> : <span className="w-full h-full grid place-items-center"><Images className="w-8 h-8 text-primary"/></span>}
-    </span>);
-};
+/** In the Locked folder a selection can be shared, downloaded or moved back out. */
+const LockedSheet = ({ count, onShare, onDownload, onMoveOut }) => (<div className="absolute inset-x-0 bottom-0 z-20 rounded-t-[28px] bg-card shadow-2xl animate-in slide-in-from-bottom duration-200" role="toolbar" aria-label={`${count} selected`}>
+    <div className="mx-auto mt-3 mb-2 h-1 w-8 rounded-full bg-muted-foreground/40" aria-hidden="true"/>
+    <div className="flex justify-center gap-2 px-2 pb-4">
+      {[[Share2, "Share", onShare], [Download, "Download", onDownload], [LockOpen, "Move out of Locked folder", onMoveOut]].map(([Icon, label, onClick]) => (<button key={label} type="button" onClick={onClick} className="w-28 py-2.5 grid justify-items-center gap-2.5 rounded-2xl hover:bg-muted">
+          <Icon className="w-6 h-6"/><span className="text-sm text-center leading-tight">{label}</span>
+        </button>))}
+    </div>
+  </div>);
 
-const VIEW_TITLES = { starred: "Favourites", archive: "Archive", trash: "Trash" };
-// Favourites, Archive and Trash are lists of their own on the server (Photos' Favourites and
-// Trash are separate from Files' Starred and Trash, like Google Photos and Google Drive)
-const LIST_PATHS = { starred: "photos/favorites", archive: "archive", trash: "photos/trash" };
+const VIEW_TITLES = { starred: "Favourites", archive: "Archive", trash: "Trash", videos: "Videos", recent: "Recently added", locked: "Locked folder" };
+// Favourites, Archive, Trash, Videos, Recently added and the Locked folder are lists of their own
+// on the server (Photos' Favourites and Trash are separate from Files' Starred and Trash, like
+// Google Photos and Google Drive). Videos and Recently added are the timeline's, so they take its folder.
+const LISTS = {
+    starred: { path: "photos/favorites" },
+    archive: { path: "archive" },
+    trash: { path: "photos/trash" },
+    videos: { path: "photos/videos", under: PHOTOS_FOLDER },
+    recent: { path: "photos/recent", under: PHOTOS_FOLDER, sortBy: "added" },
+    locked: { path: "photos/locked" },
+};
+/** Pages with no photo grid of their own. */
+const MENUS = new Set(["collections", "albums"]);
+const EMPTY = { archive: "Nothing in the Archive", trash: "Nothing in Trash", starred: "No favourites yet", videos: "No videos yet", recent: "Nothing added yet", locked: "Nothing in your Locked folder" };
 /** Photos' Trash keeps things this many days, then they leave Photos (their files stay in Files). */
 export const PHOTOS_TRASH_DAYS = 30;
 
@@ -259,20 +263,34 @@ export const PhotosPage = () => {
     const under = photosUnder(show);
     const archive = show.kind === "archive";
     const inTrash = show.kind === "trash";
-    const listPath = LIST_PATHS[show.kind];
+    const inLocked = show.kind === "locked";
+    const list = LISTS[show.kind];
+    const listPath = list?.path;
     const [confirmForever, setConfirmForever] = useState(null);
+    const lockedMove = useMoveToLocked();
 
+    // The Locked folder shows only once it's unlocked with its PIN (it locks itself when idle)
+    const lockedStatus = useQuery({ queryKey: LOCKED_STATUS_KEY, queryFn: api.lockedStatus, enabled: inLocked, staleTime: 0 });
+    const unlocked = Boolean(lockedStatus.data?.is_unlocked);
     const query = useInfiniteQuery({
         queryKey: ["files", "photos", listPath || under],
         queryFn: async ({ pageParam }) => {
-            const res = listPath ? await api.fetchFiles(listPath, pageParam, PAGE_SIZE, "taken", "desc") : await api.fetchMedia(under, pageParam, PAGE_SIZE);
+            const res = list ? await api.fetchPhotosList(list.path, pageParam, PAGE_SIZE, list) : await api.fetchMedia(under, pageParam, PAGE_SIZE);
             return { files: (res.files || []).filter((f) => f.file_type !== "folder").map(apiFileToFileItem), pagination: res.pagination };
         },
         initialPageParam: 1,
         getNextPageParam: (last, pages) => (last.pagination?.has_next ? pages.length + 1 : undefined),
         staleTime: 1000 * 60 * 2,
-        enabled: show.kind !== "collections",
+        enabled: !MENUS.has(show.kind) && (!inLocked || unlocked),
+        retry: (n, e) => e?.status !== 403 && n < 2,
     });
+    // It locked itself (idle) while open: back to the PIN
+    useEffect(() => {
+        if (inLocked && query.error?.status === 403) {
+            queryClient.removeQueries({ queryKey: ["files", "photos", "photos/locked"] });
+            queryClient.invalidateQueries({ queryKey: LOCKED_STATUS_KEY });
+        }
+    }, [inLocked, query.error, queryClient]);
     const loaded = useMemo(() => (query.data?.pages || []).flatMap((p) => p.files), [query.data]);
     const items = loaded;
     const days = useMemo(() => groupByDay(items), [items]);
@@ -285,7 +303,7 @@ export const PhotosPage = () => {
         const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
         observer.observe(el);
         return () => observer.disconnect();
-    }, [show.kind]);
+    }, [show.kind, unlocked]);
     // (Before the first measurement a phone-sized width keeps the sums sensible)
     const comfortableWidth = Math.min(width || 360, 960);
     const columns = view.layout === "month" ? Math.max(5, Math.floor(width / 110)) : Math.max(3, Math.floor(width / 220));
@@ -294,7 +312,11 @@ export const PhotosPage = () => {
     const rows = useMemo(() => {
         const tilesOf = (list) => (view.stackSimilar ? stacks(list) : list.map((i) => [i])).map((group) => ({ items: group }));
         const out = [];
-        if (view.layout === "month") {
+        // Recently added is in the order they were added: no day or month headings
+        if (show.kind === "recent") {
+            const tiles = tilesOf(items);
+            (view.layout === "comfortable" ? comfortableRows(tiles) : gridRows(tiles, columns)).forEach((row, n) => out.push({ kind: "tiles", key: `r-${n}`, row }));
+        } else if (view.layout === "month") {
             groupByMonth(days).forEach((month) => {
                 out.push({ kind: "month", key: month.key, title: monthLabel(month.date), small: true });
                 gridRows(tilesOf(month.items), columns).forEach((row, n) => out.push({ kind: "tiles", key: `${month.key}-${n}`, row }));
@@ -311,7 +333,7 @@ export const PhotosPage = () => {
             });
         }
         return out;
-    }, [days, view.layout, view.stackSimilar, columns]);
+    }, [days, items, show.kind, view.layout, view.stackSimilar, columns]);
 
     // Load the next page when the end comes into view
     const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
@@ -339,7 +361,7 @@ export const PhotosPage = () => {
         };
         el.addEventListener("wheel", onWheel, { passive: false });
         return () => el.removeEventListener("wheel", onWheel);
-    }, [view.layout, setView, show.kind]);
+    }, [view.layout, setView, show.kind, unlocked]);
 
     const toggleTile = useCallback((tile) => setSelected((prev) => {
         const next = new Set(prev);
@@ -361,8 +383,14 @@ export const PhotosPage = () => {
 
     const refresh = () => queryClient.invalidateQueries({ queryKey: ["files"] });
     const open = (item) => setViewer({ items, index: Math.max(0, items.findIndex((i) => i.id === item.id)) });
+    const lockNow = () => {
+        queryClient.removeQueries({ queryKey: ["files", "photos", "photos/locked"] });
+        api.lockedLock().catch(() => {}).finally(() => queryClient.invalidateQueries({ queryKey: LOCKED_STATUS_KEY }));
+    };
     const changeShow = (next) => {
         clearSelection();
+        // Leaving the Locked folder locks it, as in Google Photos
+        if (inLocked && next.kind !== "locked") lockNow();
         setShow(next);
         scroller.current?.scrollTo?.({ top: 0 });
     };
@@ -423,6 +451,19 @@ export const PhotosPage = () => {
         downloadAll(list);
         clearSelection();
     };
+    const toLocked = () => lockedMove.move(selectedItems().map((i) => i.id), () => { clearSelection(); refresh(); });
+    const outOfLocked = async () => {
+        const list = selectedItems();
+        try {
+            await api.lockedMove(list.map((i) => i.id), false);
+            toast.success(`Moved out of Locked folder: ${list.length === 1 ? "1 item" : `${list.length} items`}`);
+        } catch (e) {
+            toast.error(e.message || "Couldn't move them out.");
+            if (e?.status === 403) queryClient.invalidateQueries({ queryKey: LOCKED_STATUS_KEY });
+        }
+        clearSelection();
+        refresh();
+    };
     const moveTo = (name) => bulk(`Added to ${name}:`, (i) => api.moveFile(i.id, `${PHOTOS_FOLDER}/${name}`));
     const createAlbum = async (name) => {
         const moving = newAlbum?.withSelection;
@@ -444,9 +485,27 @@ export const PhotosPage = () => {
         } catch (e) { toast.error(e.message || "Couldn't start the upload."); }
     };
 
-    if (show.kind === "collections") {
+    if (show.kind === "collections" || show.kind === "albums") {
         return (<div className="gphotos flex-1 flex flex-col min-h-0 overflow-hidden bg-background text-foreground">
-          <Collections onBack={() => changeShow({ kind: "all" })} onOpen={changeShow}/>
+          {show.kind === "albums" ? <AlbumsPage onBack={() => changeShow({ kind: "collections" })} onOpen={changeShow}/>
+              : <Collections onBack={() => changeShow({ kind: "all" })} onOpen={changeShow}/>}
+        </div>);
+    }
+    if (inLocked && !unlocked) {
+        return (<div className="gphotos flex-1 flex flex-col min-h-0 overflow-hidden bg-background text-foreground">
+          <div className="flex items-center gap-2 px-2 sm:px-4 h-16 shrink-0">
+            <button type="button" onClick={() => changeShow({ kind: "collections" })} className="w-10 h-10 grid place-items-center rounded-full hover:bg-muted" aria-label="Back to Collections"><ArrowLeft className="w-5 h-5"/></button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto grid place-items-center px-4 pb-10">
+            {lockedStatus.isLoading ? <Loader2 className="w-6 h-6 animate-spin text-muted-foreground"/>
+                : lockedStatus.isError ? (<div className="grid gap-3 justify-items-center text-center">
+                    <p className="text-sm text-muted-foreground">{lockedStatus.error?.message || "Couldn't open the Locked folder."}</p>
+                    <Button variant="outline" size="sm" onClick={() => lockedStatus.refetch()}>Try again</Button>
+                  </div>)
+                    : (<div className="w-full max-w-sm">
+                        <LockedPinPanel status={lockedStatus.data} onUnlocked={() => queryClient.invalidateQueries({ queryKey: LOCKED_STATUS_KEY })}/>
+                      </div>)}
+          </div>
         </div>);
     }
 
@@ -463,6 +522,7 @@ export const PhotosPage = () => {
               <button type="button" onClick={() => changeShow({ kind: "all" })} className="w-10 h-10 grid place-items-center rounded-full hover:bg-muted" aria-label="Back to Photos"><ArrowLeft className="w-5 h-5"/></button>
               <h1 className="text-xl truncate">{title}</h1>
               {inTrash && items.length > 0 && (<Button variant="ghost" className="ml-auto text-primary" onClick={() => setConfirmForever({ all: true })}>Empty trash</Button>)}
+              {inLocked && (<Button variant="ghost" className="ml-auto shrink-0 text-primary gap-2 px-3" aria-label="Lock" title="Lock" onClick={() => changeShow({ kind: "collections" })}><Lock className="w-4 h-4"/><span className="hidden sm:inline">Lock</span></Button>)}
             </>) : (<h1 className="flex items-center gap-2.5 text-xl pl-2"><Images className="w-6 h-6 text-primary"/>Photos</h1>)}
           <span className="flex-1"/>
           <button type="button" onClick={() => changeShow({ kind: "collections" })} className="w-11 h-11 grid place-items-center rounded-full hover:bg-muted" aria-label="Collections" title="Collections"><Library className="w-6 h-6"/></button>
@@ -493,7 +553,8 @@ export const PhotosPage = () => {
                 <p className="font-medium">No backed-up photos yet</p>
                 <p className="text-sm text-muted-foreground">Turn on Backup in the TeleStore Android app. Photos and videos from your phone appear here, in “{PHOTOS_FOLDER.replace("/Home/", "")}”.</p>
               </div>) : (<div className="grid gap-3 justify-items-center max-w-sm">
-                <p className="font-medium">{archive ? "Nothing in the Archive" : inTrash ? "Nothing in Trash" : show.kind === "starred" ? "No favourites yet" : `Nothing in ${show.name} yet`}</p>
+                <p className="font-medium">{EMPTY[show.kind] || `Nothing in ${show.name} yet`}</p>
+                {inLocked && <p className="text-sm text-muted-foreground">Move photos and videos here from the viewer's ⋮ menu or a selection. Only your PIN opens it.</p>}
                 <Button variant="outline" size="sm" onClick={() => changeShow({ kind: "all" })}>Show all photos</Button>
               </div>)}
           </div>) : (<div className={cn("pb-6", selecting && "pb-[340px]")}>
@@ -518,7 +579,11 @@ export const PhotosPage = () => {
       {selecting && inTrash && (<TrashSheet count={selected.size}
           onRestore={() => batch("Restored:", { trashed: false })}
           onDeleteForever={() => setConfirmForever({ all: false })}/>)}
-      {selecting && !inTrash && (<SelectionSheet count={selected.size}
+      {selecting && inLocked && (<LockedSheet count={selected.size}
+          onShare={share}
+          onDownload={() => { downloadAll(selectedItems()); clearSelection(); }}
+          onMoveOut={outOfLocked}/>)}
+      {selecting && !inTrash && !inLocked && (<SelectionSheet count={selected.size}
           onShare={share}
           onAddTo={() => setAddTo(true)}
           onFavourite={() => batch(allStarred ? "Removed from Favourites:" : "Added to Favourites:", { favorite: !allStarred })}
@@ -527,6 +592,7 @@ export const PhotosPage = () => {
           archived={archive}
           onArchive={() => batch(archive ? "Back in Photos:" : "Moved to Archive:", { archived: !archive })}
           onTrash={() => batch("Moved to Trash:", { trashed: true })}
+          onLock={toLocked}
           onAlbum={moveTo}
           onNewAlbum={() => setNewAlbum({ withSelection: true })}/>)}
 
@@ -548,7 +614,8 @@ export const PhotosPage = () => {
       <AddToDialog open={addTo} onOpenChange={setAddTo} onAlbum={(name) => { setAddTo(false); moveTo(name); }}/>
       <NewAlbumDialog open={Boolean(newAlbum)} onOpenChange={(o) => !o && setNewAlbum(null)} onCreate={createAlbum}/>
       <PhotosViewDialog open={viewDialog} onOpenChange={setViewDialog} view={view} onChange={setView}/>
-      {viewer && (<PhotosViewer items={viewer.items} index={viewer.index} inTrash={inTrash}
+      {lockedMove.dialog}
+      {viewer && (<PhotosViewer items={viewer.items} index={viewer.index} inTrash={inTrash} inLocked={inLocked}
           onClose={() => { setViewer(null); refresh(); }}
           onEdit={(item) => setEditing(item)}/>)}
       {editing && <PhotoEditor item={editing} onClose={(saved) => { setEditing(null); if (saved) refresh(); }}/>}

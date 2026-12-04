@@ -2,9 +2,9 @@
 // at the top, star and ⋮; Share, Edit, Add to and Trash at the bottom. Videos play in place.
 // ← / → move, Esc closes, i shows the details (date, caption, camera, file and place, editable).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-    Archive, ArchiveRestore, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Cloud, Download, Info, Loader2, MapPin, MoreVertical,
+    Archive, ArchiveRestore, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Cloud, Download, Info, Loader2, Lock, LockOpen, MapPin, MoreVertical,
     Pencil, Play, Plus, Printer, RotateCcw, Share2, SlidersHorizontal, Star, Trash2, X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -19,6 +19,7 @@ import { detailsDate, exposureCells, fileChips, PHOTOS_FOLDER, timelineDate, vie
 import { downloadItem, mediaUrl } from "./media";
 import { NO_ZOOM, panBy, toggleZoom, wheelFactor, zoomAt } from "./zoom";
 import { cachedPicture } from "@/features/explorer/Thumbnail";
+import { LOCKED_STATUS_KEY, useMoveToLocked } from "./LockedFolder";
 
 /**
  * Smooth zoom for a photo or a playing video, like Google Photos: the wheel or a trackpad pinch
@@ -307,8 +308,11 @@ const DetailsPanel = ({ item, onClose, onChanged }) => {
 /**
  * [items]: the timeline's photos and videos; [index]: where to start. [onChanged] gets the
  * updated item (or null with its id when it left: trashed or archived out of the list).
+ * [inTrash] / [inLocked]: opened from Photos' Trash or the Locked folder (fewer actions there).
  */
-export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, onChanged, onEdit, inTrash = false }) => {
+export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, onChanged, onEdit, inTrash = false, inLocked = false }) => {
+    const queryClient = useQueryClient();
+    const lockedMove = useMoveToLocked();
     const [items, setItems] = useState(initialItems);
     const [index, setIndex] = useState(startIndex);
     const [chrome, setChrome] = useState(true);
@@ -393,6 +397,20 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
             remove(current);
         } catch (e) { toast.error(e.message || "Couldn't move it to Trash."); }
     };
+    const toLocked = () => {
+        const item = current;
+        lockedMove.move([item.id], () => remove(item));
+    };
+    const outOfLocked = async () => {
+        try {
+            await api.lockedMove([current.id], false);
+            toast.success("Moved out of Locked folder");
+            remove(current);
+        } catch (e) {
+            toast.error(e.message || "Couldn't move it out.");
+            if (e?.status === 403) queryClient.invalidateQueries({ queryKey: LOCKED_STATUS_KEY });
+        }
+    };
     const toAlbum = async (name, path) => {
         setAddTo(false);
         try {
@@ -440,7 +458,7 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
           <span className="flex items-center text-xl">{viewerDay(date) || current.name}<ChevronRight className="w-5 h-5"/></span>
           <span className="text-sm text-white/80 truncate max-w-full">{viewerLine(date, current.place)}</span>
         </button>
-        {!inTrash && (<button type="button" onClick={star} className="w-11 h-11 grid place-items-center rounded-full hover:bg-white/10" aria-label={current.photoFavorite ? "Remove from Favourites" : "Add to Favourites"} aria-pressed={current.photoFavorite}>
+        {!inTrash && !inLocked && (<button type="button" onClick={star} className="w-11 h-11 grid place-items-center rounded-full hover:bg-white/10" aria-label={current.photoFavorite ? "Remove from Favourites" : "Add to Favourites"} aria-pressed={current.photoFavorite}>
             <Star className={cn("w-6 h-6", current.photoFavorite && "fill-white")}/>
           </button>)}
         <DropdownMenu>
@@ -450,7 +468,9 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
           <DropdownMenuContent align="end" className="gphotos dark w-60 bg-black text-white border-white/10">
             <DropdownMenuItem onSelect={() => setDetails(true)} className="gap-4 py-3 text-base"><Info className="w-5 h-5"/>About</DropdownMenuItem>
             <DropdownMenuSeparator className="bg-white/15"/>
-            <DropdownMenuItem onSelect={archive} className="gap-4 py-3 text-base">{current.archived ? <ArchiveRestore className="w-5 h-5"/> : <Archive className="w-5 h-5"/>}{current.archived ? "Unarchive" : "Archive"}</DropdownMenuItem>
+            {!inLocked && <DropdownMenuItem onSelect={archive} className="gap-4 py-3 text-base">{current.archived ? <ArchiveRestore className="w-5 h-5"/> : <Archive className="w-5 h-5"/>}{current.archived ? "Unarchive" : "Archive"}</DropdownMenuItem>}
+            {!inTrash && (inLocked ? <DropdownMenuItem onSelect={outOfLocked} className="gap-4 py-3 text-base"><LockOpen className="w-5 h-5"/>Move out of Locked folder</DropdownMenuItem>
+                : <DropdownMenuItem onSelect={toLocked} className="gap-4 py-3 text-base"><Lock className="w-5 h-5"/>Move to Locked folder</DropdownMenuItem>)}
             <DropdownMenuItem onSelect={() => { setChrome(false); setSlideshow(true); }} className="gap-4 py-3 text-base"><Play className="w-5 h-5"/>Slideshow</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => downloadItem(current)} className="gap-4 py-3 text-base"><Download className="w-5 h-5"/>Download</DropdownMenuItem>
             {!isVideo && <DropdownMenuItem onSelect={() => printPhoto(current)} className="gap-4 py-3 text-base"><Printer className="w-5 h-5"/>Print</DropdownMenuItem>}
@@ -462,6 +482,10 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
         {inTrash ? (<>
             <BarButton icon={RotateCcw} label="Restore" onClick={restore}/>
             <BarButton icon={Trash2} label="Delete" onClick={() => setConfirmForever(true)}/>
+          </>) : inLocked ? (<>
+            <BarButton icon={Share2} label="Share" onClick={() => sharePhoto(current)}/>
+            <BarButton icon={Download} label="Download" onClick={() => downloadItem(current)}/>
+            <BarButton icon={LockOpen} label="Move out" onClick={outOfLocked}/>
           </>) : (<>
             <BarButton icon={Share2} label="Share" onClick={() => sharePhoto(current)}/>
             <BarButton icon={SlidersHorizontal} label="Edit" onClick={() => (isVideo ? toast.info("Trim videos in the TeleStore Android app.") : onEdit?.(current))}/>
@@ -480,6 +504,7 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
         </DialogContent>
       </Dialog>
 
+      {lockedMove.dialog}
       {details && <DetailsPanel item={current} onClose={() => setDetails(false)} onChanged={replace}/>}
       <AddToDialog open={addTo} onOpenChange={setAddTo} starred={current.photoFavorite} onFavourite={() => { setAddTo(false); star(); }} onAlbum={toAlbum}/>
     </div>);
