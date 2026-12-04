@@ -181,10 +181,20 @@ def in_vault(doc: Optional[dict] = None, path: Optional[str] = None) -> bool:
 
 
 def hide_vault_unless_unlocked(request: Request) -> dict:
-    """A Files query filter: nothing from the vault while it's locked."""
+    """A Files query filter: nothing from the vault while it's locked (and never Photos' Locked
+    folder, which is marked is_vault too but opens only with its own PIN)."""
     if is_vault_unlocked(request):
-        return {}
+        return {"photo_locked": {"$ne": True}}
     return {"$nor": [{"is_vault": True}, {"file_path": {"$regex": "^/Vault(/|$)"}}]}
+
+
+def can_open_private(request: Request, doc: dict) -> bool:
+    """A vault file opens while the vault is unlocked; one in Photos' Locked folder only while
+    that is unlocked (its own PIN), never with the vault's."""
+    if doc.get("photo_locked"):
+        from telestore.api.routes.photos_locked import is_locked_unlocked
+        return is_locked_unlocked(request)
+    return is_vault_unlocked(request)
 
 
 def is_vault_unlocked(request: Request) -> bool:

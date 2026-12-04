@@ -150,8 +150,8 @@ async def stream_handler(request: Request, file_name: str):
         
         # Check vault security
         if file_data.get("is_vault"):
-            from telestore.api.routes.vault import is_vault_unlocked
-            if not is_vault_unlocked(request):
+            from telestore.api.routes.vault import can_open_private
+            if not can_open_private(request, file_data):
                 raise HTTPException(status_code=403, detail="Vault is locked. Please unlock Private Vault first.")
         
     except HTTPException:

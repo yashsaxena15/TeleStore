@@ -8,7 +8,7 @@ import re
 from typing import Optional
 from collections import defaultdict
 
-from telestore.api.routes.vault import VAULT_LOCKED, in_vault, is_vault_unlocked
+from telestore.api.routes.vault import VAULT_LOCKED, can_open_private, in_vault
 from telestore.security.credentials import require_auth, User
 from telestore.api.routes.folders import validate_folder_name
 from telestore.db import database
@@ -66,7 +66,7 @@ async def move_file_route(request: MoveFileRequest, http: Request, user: User = 
             raise HTTPException(status_code=404, detail="File not found")
         
         # Out of (or within) the vault only while it's unlocked
-        if in_vault(file_data) and not is_vault_unlocked(http):
+        if in_vault(file_data) and not can_open_private(http, file_data):
             raise HTTPException(status_code=403, detail=VAULT_LOCKED)
         # Items in Trash stay where they were deleted from, so Restore can put them back
         if file_data.get("trashed"):
@@ -142,7 +142,7 @@ async def copy_file_route(request: CopyFileRequest, http: Request, user: User = 
         if not file_data:
             raise HTTPException(status_code=404, detail="File not found")
         
-        if in_vault(file_data) and not is_vault_unlocked(http):
+        if in_vault(file_data) and not can_open_private(http, file_data):
             raise HTTPException(status_code=403, detail=VAULT_LOCKED)
         # Create a copy of the file with the new path
         new_file_data = file_data.copy()

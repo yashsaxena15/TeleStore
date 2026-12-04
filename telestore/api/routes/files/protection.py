@@ -252,8 +252,8 @@ async def photo_info(file_id: str, request: Request, user: User = Depends(requir
 
     doc = _own(file_id, user)
     if doc.get("is_vault"):
-        from telestore.api.routes.vault import is_vault_unlocked
-        if not is_vault_unlocked(request):
+        from telestore.api.routes.vault import can_open_private
+        if not can_open_private(request, doc):
             raise HTTPException(status_code=403, detail="Unlock your Private Vault first.")
     if preview_kind(doc) != "image":
         raise HTTPException(status_code=422, detail="Details are only read from photos.")
