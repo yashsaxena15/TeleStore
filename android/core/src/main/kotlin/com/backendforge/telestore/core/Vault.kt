@@ -6,7 +6,20 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 
-/** GET /vault/status. */
+/** Photos' Locked folder (GET /photos/locked/status). */
+@Serializable
+data class LockedStatus(
+    @SerialName("is_setup") val isSetup: Boolean = false,
+    @SerialName("is_unlocked") val isUnlocked: Boolean = false,
+    @SerialName("remaining_seconds") val remainingSeconds: Int = 0,
+    /** A forgotten PIN can be reset with a code to the vault's recovery email. */
+    @SerialName("can_reset") val canReset: Boolean = false,
+)
+
+@Serializable
+data class LockedCode(@SerialName("masked_email") val maskedEmail: String? = null)
+
+/** The Private Vault's state (GET /vault/status). */
 @Serializable
 data class VaultStatus(
     @SerialName("is_setup") val isSetup: Boolean = false,

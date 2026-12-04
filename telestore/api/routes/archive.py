@@ -40,7 +40,7 @@ def _in_vault(doc: dict) -> bool:
 
 def _own_item(request: Request, user: User, item_id: str) -> dict:
     """The caller's own file or folder (never another user's), and vault items only while unlocked."""
-    from telestore.api.routes.vault import is_vault_unlocked
+    from telestore.api.routes.vault import can_open_private
     mine = {"owner_id": {"$in": _owner_ids(user)}}
     doc = None
     if ObjectId.is_valid(item_id):
@@ -49,7 +49,7 @@ def _own_item(request: Request, user: User, item_id: str) -> dict:
         doc = database.Files.find_one({"file_unique_id": item_id, **mine})
     if not doc:
         raise HTTPException(status_code=404, detail="File not found")
-    if _in_vault(doc) and not is_vault_unlocked(request):
+    if _in_vault(doc) and not can_open_private(request, doc):
         raise HTTPException(status_code=403, detail="Open the Private Vault with your PIN first.")
     return doc
 

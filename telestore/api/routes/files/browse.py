@@ -43,6 +43,11 @@ async def get_all_files_route(
             from telestore.api.routes.vault import is_vault_unlocked
             if not is_vault_unlocked(request):
                 raise HTTPException(status_code=403, detail="Vault is locked. Please unlock Vault first.")
+        # Photos' Locked folder only with its own PIN
+        if path == "photos/locked":
+            from telestore.api.routes.photos_locked import LOCKED_CLOSED, is_locked_unlocked
+            if not is_locked_unlocked(request):
+                raise HTTPException(status_code=403, detail=LOCKED_CLOSED)
 
         # Fast non-blocking catchup check if user is accessing Telegram Inbox
         if path in ["inbox", "/inbox", "Telegram Inbox", "/Telegram Inbox", "/Home/Telegram Inbox"]:
@@ -256,8 +261,8 @@ async def get_file_preview(file_id: str, request: Request, token: Optional[str] 
     if not doc:
         raise HTTPException(status_code=404, detail="Preview not available")
     if doc.get("is_vault"):
-        from telestore.api.routes.vault import is_vault_unlocked
-        if not is_vault_unlocked(request):
+        from telestore.api.routes.vault import can_open_private
+        if not can_open_private(request, doc):
             raise HTTPException(status_code=403, detail="Unlock your Private Vault first.")
     source = media._get_internal_stream_url(doc.get("file_name", ""), media._caller_token(request, token, user), file_id)
     path = await make_preview(doc, source)

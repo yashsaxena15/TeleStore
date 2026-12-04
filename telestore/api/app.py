@@ -24,6 +24,7 @@ from telestore.api.routes.user import router as user_router
 from telestore.api.routes.media import router as media_router
 from telestore.api.routes.archive import router as archive_router
 from telestore.api.routes.vault import router as vault_router
+from telestore.api.routes.photos_locked import router as photos_locked_router
 from telestore.api.routes.playlists import router as playlists_router
 from telestore.api.routes.remote_transfer import router as remote_transfer_router
 from telestore.api.routes.cloud import router as cloud_router
@@ -180,6 +181,8 @@ app.include_router(telegram_router)
 app.include_router(webdav_router)
 app.include_router(vault_router)
 app.include_router(vault_router, prefix="/api")
+app.include_router(photos_locked_router)
+app.include_router(photos_locked_router, prefix="/api")
 app.include_router(remote_transfer_router)
 app.include_router(remote_transfer_router, prefix="/api")
 app.include_router(cloud_router)

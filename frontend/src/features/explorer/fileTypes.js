@@ -92,6 +92,8 @@ export const apiFileToFileItem = (apiFile) => {
         archived: Boolean(apiFile.archived),
         // Photos' own Favourites and Trash (separate from Files' Starred and Trash)
         photoFavorite: Boolean(apiFile.photo_favorite),
+        // In Photos' Locked folder (hidden everywhere else; only its own PIN shows it)
+        photoLocked: Boolean(apiFile.photo_locked),
         photoTrashed: Boolean(apiFile.photo_trashed),
         photoTrashedAt: serverTime(apiFile.photo_trashed_at),
         photoCaption: apiFile.caption || null,

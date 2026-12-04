@@ -87,4 +87,47 @@ class PhotoCollectionsTest {
         assertFalse(starredInFiles.starred)
         assertTrue(PhotoEntry(server = a.copy(photoFavorite = true), local = null, backedUp = true).starred)
     }
+
+    @Test
+    fun `videos and recently added are the timeline's, recently added in the order things were added`() {
+        assertEquals(PhotoListing("photos/videos", "/Home/Phone Backup", false), PhotoCollection.VIDEOS.request("/Home/Phone Backup"))
+        val recent = PhotoCollection.RECENT.request("/Home/Phone Backup")
+        assertEquals("photos/recent" to SortBy.ADDED, recent.path to recent.sort)
+        assertFalse(PhotoCollection.RECENT.byDay)
+        assertTrue(PhotoCollection.VIDEOS.byDay)
+        assertEquals("photos/locked", PhotoCollection.LOCKED.request(null).path)
+    }
+
+    @Test
+    fun `the locked folder only offers moving out, and photos elsewhere can be locked`() {
+        assertEquals(listOf(PhotoAction.UNLOCK), PhotoCollection.LOCKED.actions)
+        assertTrue(PhotoAction.LOCK in PhotoCollection.ALBUM.actions && PhotoAction.LOCK in PhotoCollection.FAVORITES.actions)
+        assertFalse(PhotoAction.LOCK in PhotoCollection.TRASH.actions)
+        assertTrue(PhotoCollection.ALBUM.leaves(PhotoAction.LOCK))
+        assertTrue(PhotoCollection.LOCKED.leaves(PhotoAction.UNLOCK))
+    }
+
+    @Test
+    fun `locking and its pin go to the locked folder's own routes`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"changed": 2}"""))
+        assertEquals(2, api.photos(PhotoAction.LOCK, listOf(a, b)))
+        val move = server.takeRequest()
+        assertEquals("/photos/locked/move", move.path)
+        assertEquals("""{"file_ids":["a","b"],"locked":true}""", move.body.readUtf8())
+
+        server.enqueue(MockResponse().setBody("""{"is_setup":true,"is_unlocked":false,"remaining_seconds":0,"can_reset":true}"""))
+        val status = api.lockedStatus()
+        assertTrue(status.isSetup && status.canReset && !status.isUnlocked)
+
+        server.enqueue(MockResponse().setBody("""{"success":true}"""))
+        api.lockedUnlock("1234")
+        val unlock = server.takeRequest().let { server.takeRequest() }
+        assertEquals("/photos/locked/unlock" to """{"pin":"1234"}""", unlock.path to unlock.body.readUtf8())
+    }
+
+    @Test
+    fun `a locked photo says so`() {
+        val item = Json { ignoreUnknownKeys = true }.decodeFromString<FileItem>("""{"id":"x","file_name":"x.jpg","photo_locked":true}""")
+        assertTrue(item.photoLocked)
+    }
 }

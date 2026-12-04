@@ -73,7 +73,7 @@ def test_a_locked_vault_item_cant_be_moved_or_copied_out(client, as_user):
             patch.object(database.Files, "find_one", return_value=doc), \
             patch.object(database.Files, "update_one") as update, \
             patch.object(database.Files, "insert_one") as insert, \
-            patch("telestore.api.routes.files.manage.is_vault_unlocked", return_value=False):
+            patch("telestore.api.routes.vault.is_vault_unlocked", return_value=False):
         assert client.post("/files/move", json={"file_id": str(oid), "target_path": "/Home"}).status_code == 403
         assert client.post("/files/copy", json={"file_id": str(oid), "target_path": "/Home"}).status_code == 403
     update.assert_not_called()

@@ -511,9 +511,9 @@ private fun Form(title: String, text: String, error: String?, busy: Boolean, con
     }
 }
 
-/** Four dots and a number pad; [onPin] gets the PIN when the fourth digit is typed. */
+/** Four dots and a number pad; [onPin] gets the PIN when the fourth digit is typed (the vault and Photos' Locked folder). */
 @Composable
-private fun PinPad(title: String, error: String?, busy: Boolean, onPin: (String) -> Unit, extra: @Composable () -> Unit = {}) {
+internal fun PinPad(title: String, error: String?, busy: Boolean, onPin: (String) -> Unit, extra: @Composable () -> Unit = {}) {
     var pin by remember(title) { mutableStateOf("") }
     val haptics = rememberHaptics()
     LaunchedEffect(error) {

@@ -1,33 +1,46 @@
 package com.backendforge.telestore.core
 
 /**
- * The places Photos shows as a photo grid, as in Google Photos: an album, Favourites, Archive and
- * Trash. Favourites and Trash are Photos' own, separate from Files' Starred and Trash.
+ * The places Photos shows as a photo grid, as in Google Photos: an album, Favourites, Archive,
+ * Trash, Videos, Recently added and the Locked folder. Favourites and Trash are Photos' own,
+ * separate from Files' Starred and Trash; the Locked folder is separate from Files' vault.
  */
 enum class PhotoCollection(val title: String, private val listPath: String?) {
     ALBUM("Album", null),
     FAVORITES("Favourites", "photos/favorites"),
     ARCHIVE("Archive", "archive"),
-    TRASH("Trash", "photos/trash");
+    TRASH("Trash", "photos/trash"),
+    VIDEOS("Videos", "photos/videos"),
+    RECENT("Recently added", "photos/recent"),
+    LOCKED("Locked folder", "photos/locked");
 
-    /** What to ask the server for: an album is every photo and video in its folder. */
-    fun request(albumPath: String?): PhotoListing = when (this) {
-        ALBUM -> PhotoListing(path = "all", under = albumPath, mediaOnly = true)
+    /**
+     * What to ask the server for: an album is every photo and video in its folder; Videos and
+     * Recently added are the timeline's ([path] is its folder, the backup folder).
+     */
+    fun request(path: String?): PhotoListing = when (this) {
+        ALBUM -> PhotoListing(path = "all", under = path, mediaOnly = true)
+        VIDEOS -> PhotoListing(path = listPath!!, under = path, mediaOnly = false)
+        RECENT -> PhotoListing(path = listPath!!, under = path, mediaOnly = false, sort = SortBy.ADDED)
         else -> PhotoListing(path = listPath!!, under = null, mediaOnly = false)
     }
+
+    /** Recently added is in the order things were added, so it has no "Sat, Oct 10" headings. */
+    val byDay: Boolean get() = this != RECENT
 
     /** What a selection here can do. */
     val actions: List<PhotoAction>
         get() = when (this) {
             TRASH -> listOf(PhotoAction.RESTORE, PhotoAction.DELETE_FOREVER)
-            ARCHIVE -> listOf(PhotoAction.FAVORITE, PhotoAction.UNARCHIVE, PhotoAction.TRASH)
-            FAVORITES -> listOf(PhotoAction.UNFAVORITE, PhotoAction.ARCHIVE, PhotoAction.TRASH)
-            ALBUM -> listOf(PhotoAction.FAVORITE, PhotoAction.ARCHIVE, PhotoAction.TRASH)
+            LOCKED -> listOf(PhotoAction.UNLOCK)
+            ARCHIVE -> listOf(PhotoAction.FAVORITE, PhotoAction.UNARCHIVE, PhotoAction.TRASH, PhotoAction.LOCK)
+            FAVORITES -> listOf(PhotoAction.UNFAVORITE, PhotoAction.ARCHIVE, PhotoAction.TRASH, PhotoAction.LOCK)
+            ALBUM, VIDEOS, RECENT -> listOf(PhotoAction.FAVORITE, PhotoAction.ARCHIVE, PhotoAction.TRASH, PhotoAction.LOCK)
         }
 
     /** After [action], the photo no longer belongs in this view. */
     fun leaves(action: PhotoAction): Boolean = when (action) {
-        PhotoAction.TRASH, PhotoAction.DELETE_FOREVER, PhotoAction.RESTORE -> true
+        PhotoAction.TRASH, PhotoAction.DELETE_FOREVER, PhotoAction.RESTORE, PhotoAction.LOCK, PhotoAction.UNLOCK -> true
         PhotoAction.UNFAVORITE -> this == FAVORITES
         PhotoAction.ARCHIVE -> this != ARCHIVE
         PhotoAction.UNARCHIVE -> this == ARCHIVE
@@ -42,7 +55,7 @@ enum class PhotoCollection(val title: String, private val listPath: String?) {
     }
 }
 
-data class PhotoListing(val path: String, val under: String?, val mediaOnly: Boolean)
+data class PhotoListing(val path: String, val under: String?, val mediaOnly: Boolean, val sort: SortBy = SortBy.TAKEN)
 
 enum class PhotoAction(val label: String, val done: String) {
     FAVORITE("Favourite", "Added to Favourites"),
@@ -52,6 +65,8 @@ enum class PhotoAction(val label: String, val done: String) {
     TRASH("Move to Trash", "Moved to Trash"),
     RESTORE("Restore", "Restored"),
     DELETE_FOREVER("Delete forever", "Deleted from Photos"),
+    LOCK("Lock", "Moved to Locked folder"),
+    UNLOCK("Move out", "Moved out of Locked folder"),
 }
 
 /** Does [action] to [items] in Photos (one request for the whole selection); how many changed. */
@@ -63,4 +78,6 @@ suspend fun TeleStoreApi.photos(action: PhotoAction, items: List<FileItem>): Int
     PhotoAction.TRASH -> photosBatch(items, trashed = true)
     PhotoAction.RESTORE -> photosBatch(items, trashed = false)
     PhotoAction.DELETE_FOREVER -> photosBatch(items, removed = true)
+    PhotoAction.LOCK -> lockedMove(items, locked = true)
+    PhotoAction.UNLOCK -> lockedMove(items, locked = false)
 }

@@ -429,6 +429,30 @@ class PhotosViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** Photos' Locked folder: they leave the timeline (and Files and search) until its PIN opens them. */
+    fun lockSelected() {
+        val items = selectedItems()
+        if (items.isEmpty()) return
+        _state.update { it.copy(selected = emptySet()) }
+        viewModelScope.launch {
+            try {
+                container.api().lockedMove(items, locked = true)
+                val gone = items.map { it.id }.toSet()
+                _state.update {
+                    it.copy(
+                        items = it.items.filterNot { f -> f.id in gone },
+                        message = if (items.size == 1) "Moved to Locked folder" else "Moved ${items.size} items to Locked folder",
+                    )
+                }
+                remerge()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = (e as? ApiException)?.message ?: "Couldn't move them to the Locked folder.") }
+            }
+        }
+    }
+
     /**
      * Runs the backup now for selected photos that are only on the phone. False when backup is
      * off: the caller opens Backup settings instead (nothing is turned on from here).

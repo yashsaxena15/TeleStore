@@ -871,10 +871,14 @@ test.describe("photos", () => {
         await expect(page.getByText("Backup runs in the TeleStore Android app")).toBeVisible();
         await page.keyboard.press("Escape");
         await page.getByRole("button", { name: "Collections" }).click();
+        // The albums are behind the Albums card
+        await page.getByRole("button", { name: "Albums" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Albums" })).toBeVisible();
         await page.getByRole("button", { name: "WhatsApp Images" }).click();
         await expect(page.getByText("Nothing in WhatsApp Images yet")).toBeVisible();
         await page.getByRole("button", { name: "Show all photos" }).click();
         await page.getByRole("button", { name: "Collections" }).click();
+        await page.getByRole("button", { name: "Albums" }).click();
         await page.getByRole("button", { name: "Camera" }).click();
         await expect(page.getByRole("heading", { level: 1, name: "Camera" })).toBeVisible();
         await expect(page.getByTestId("photo-tile")).toHaveCount(3);
@@ -905,6 +909,120 @@ test.describe("photos", () => {
             expect(list.y).toBeGreaterThan(boxes[2].y);
         });
     }
+
+    test("Collections is laid out like Google Photos: Favourites, Trash, Albums, then the list", async ({ page }) => {
+        await page.goto("/photos");
+        await page.getByRole("button", { name: "Collections" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Collections" })).toBeVisible();
+        const photos = page.locator(".gphotos");
+        for (const name of ["Favourites", "Trash", "Albums", "Videos", "Recently added", "Archive", "Locked"]) {
+            await expect(photos.getByRole("button", { name, exact: true })).toBeVisible();
+        }
+        // Not on the website: things only the phone has, or that Photos here doesn't make
+        for (const name of ["Screenshots", "People", "Places", "On this device"]) await expect(photos.getByRole("button", { name })).toHaveCount(0);
+        // Favourites and Trash side by side, above the Albums card
+        const fav = await photos.getByRole("button", { name: "Favourites" }).boundingBox();
+        const trash = await photos.getByRole("button", { name: "Trash", exact: true }).boundingBox();
+        const albums = await photos.getByRole("button", { name: "Albums" }).boundingBox();
+        expect(Math.abs(fav.y - trash.y)).toBeLessThan(2);
+        expect(trash.x).toBeGreaterThan(fav.x + fav.width - 1);
+        expect(albums.y).toBeGreaterThan(fav.y + fav.height);
+        // Videos: only the timeline's videos
+        await photos.getByRole("button", { name: "Videos" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Videos" })).toBeVisible();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(1);
+        await expect(page.getByRole("button", { name: "Select VID_0002.mp4" })).toBeAttached();
+        // Recently added: every photo and video, by when they were added (no day headings)
+        await page.getByRole("button", { name: "Collections" }).click();
+        await photos.getByRole("button", { name: "Recently added" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Recently added" })).toBeVisible();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(3);
+        await expect(page.getByRole("heading", { level: 2, name: "Today" })).toHaveCount(0);
+    });
+
+    test("the Locked folder: set up a PIN, lock, unlock, and reset a forgotten PIN", async ({ page, request }) => {
+        await page.goto("/photos");
+        await page.getByRole("button", { name: "Collections" }).click();
+        await page.locator(".gphotos").getByRole("button", { name: "Locked", exact: true }).click();
+        await expect(page.getByRole("heading", { name: "Set up your Locked folder" })).toBeVisible();
+        for (const d of "1234") await page.getByRole("button", { name: d, exact: true }).click();
+        await expect(page.getByRole("heading", { name: "Confirm your PIN" })).toBeVisible();
+        // A different PIN the second time: start again
+        for (const d of "1111") await page.getByRole("button", { name: d, exact: true }).click();
+        await expect(page.getByRole("alert")).toContainText("didn't match");
+        await expect(page.getByRole("heading", { name: "Set up your Locked folder" })).toBeVisible();
+        await page.keyboard.type("1234");
+        await page.keyboard.type("1234");
+        await expect(page.getByRole("heading", { level: 1, name: "Locked folder" })).toBeVisible();
+        await expect(page.getByText("Nothing in your Locked folder")).toBeVisible();
+        const setup = (await mutations(request)).filter((r) => r.path === "/photos/locked/setup").map((r) => JSON.parse(r.body));
+        expect(setup).toEqual([{ pin: "1234" }]);
+        // Lock: back to Collections; opening it again asks for the PIN
+        await page.getByRole("button", { name: "Lock", exact: true }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Collections" })).toBeVisible();
+        await page.locator(".gphotos").getByRole("button", { name: "Locked", exact: true }).click();
+        await expect(page.getByRole("heading", { name: "Locked folder" })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Forgot PIN?" })).toBeVisible();
+        await page.keyboard.type("9999");
+        await expect(page.getByRole("alert")).toContainText("Wrong PIN.");
+        await page.keyboard.type("1234");
+        await expect(page.getByRole("heading", { level: 1, name: "Locked folder" })).toBeVisible();
+        // Forgot PIN?: a code to the vault's recovery email, then a new PIN twice (it unlocks too)
+        await page.getByRole("button", { name: "Lock", exact: true }).click();
+        await page.locator(".gphotos").getByRole("button", { name: "Locked", exact: true }).click();
+        await page.getByRole("button", { name: "Forgot PIN?" }).click();
+        await expect(page.getByText("We emailed a 6-digit code to ow***er@example.com.")).toBeVisible();
+        await page.getByRole("textbox", { name: "Code from the email" }).fill("123456");
+        await page.getByRole("button", { name: "Next" }).click();
+        await expect(page.getByRole("heading", { name: "Choose a new PIN" })).toBeVisible();
+        await page.keyboard.type("5678");
+        await page.keyboard.type("5678");
+        await expect(page.getByRole("heading", { level: 1, name: "Locked folder" })).toBeVisible();
+        const reset = (await mutations(request)).filter((r) => r.path === "/photos/locked/forgot-pin/reset").map((r) => JSON.parse(r.body));
+        expect(reset).toEqual([{ otp_code: "123456", new_pin: "5678" }]);
+    });
+
+    test("Move to Locked folder from the viewer, then out again from a selection", async ({ page, request }) => {
+        await page.goto("/photos");
+        await expect(page.getByTestId("photo-tile")).toHaveCount(3);
+        await page.getByTestId("photo-tile").nth(2).click();
+        const viewer = page.getByRole("dialog", { name: "IMG_0001.jpg" });
+        await viewer.getByRole("button", { name: "More" }).click();
+        await page.getByRole("menuitem", { name: "Move to Locked folder" }).click();
+        // No PIN yet: set it up first, then it moves
+        await expect(page.getByRole("heading", { name: "Set up your Locked folder" })).toBeVisible();
+        await page.keyboard.type("1234");
+        await page.keyboard.type("1234");
+        await expect(page.getByText("Moved to Locked folder")).toBeVisible();
+        await expect(viewer).toHaveCount(0);
+        await expect(page.getByRole("dialog", { name: "IMG_0003.HEIC" }).or(page.getByRole("dialog", { name: "VID_0002.mp4" }))).toBeVisible();
+        const moved = (await mutations(request)).filter((r) => r.path === "/photos/locked/move").map((r) => JSON.parse(r.body));
+        expect(moved).toEqual([{ file_ids: ["ph3"], locked: true }]);
+        await page.keyboard.press("Escape");
+        // It left the timeline…
+        await expect(page.getByTestId("photo-tile")).toHaveCount(2);
+        // …and is in the Locked folder (still unlocked from the set-up), with fewer actions
+        await page.getByRole("button", { name: "Collections" }).click();
+        await page.locator(".gphotos").getByRole("button", { name: "Locked", exact: true }).click();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(1);
+        await page.getByRole("button", { name: "Select IMG_0001.jpg" }).click();
+        const sheet = page.getByRole("toolbar", { name: "1 selected" });
+        await expect(sheet.getByRole("button", { name: "Favourite" })).toHaveCount(0);
+        await sheet.getByRole("button", { name: "Move out of Locked folder" }).click();
+        await expect(page.getByText("Moved out of Locked folder: 1 item")).toBeVisible();
+        await expect(page.getByText("Nothing in your Locked folder")).toBeVisible();
+    });
+
+    test("Move to Locked folder from a selection asks for nothing once a PIN is set", async ({ page, request }) => {
+        await request.post("/photos/locked/setup", { data: { pin: "1234" } });
+        await request.post("/photos/locked/lock");
+        await page.goto("/photos");
+        await page.getByRole("button", { name: "Select IMG_0003.HEIC" }).click();
+        await page.getByRole("toolbar", { name: "1 selected" }).getByRole("button", { name: "Move to Locked folder" }).click();
+        await expect(page.getByText("Moved to Locked folder")).toBeVisible();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(2);
+        await expect(page.getByRole("heading", { name: "Set up your Locked folder" })).toHaveCount(0);
+    });
 
     test("Photos view switches the layout and remembers it", async ({ page }) => {
         await page.goto("/photos");
@@ -1011,6 +1129,29 @@ test.describe("photos", () => {
         // Double-click again: zoomed in on that spot
         await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
         await expect.poll(async () => (await layer.getAttribute("style")) || "").toContain("scale(2.5)");
+    });
+
+    test("the first zoom works at once, before the full photo has loaded, and on a video", async ({ page }) => {
+        // The full photo never arrives: only its thumbnail shows, and it still zooms
+        await page.route(/\/dl\/IMG_0001\.jpg/, () => {});
+        await page.goto("/photos");
+        await expect(page.getByTestId("photo-tile").locator("img")).toHaveCount(3);
+        await page.getByTestId("photo-tile").nth(2).click();
+        const viewer = page.getByRole("dialog", { name: "IMG_0001.jpg" });
+        const layer = viewer.locator(".will-change-transform");
+        await expect(layer.locator("img[aria-hidden=true]")).toHaveCount(1);
+        const box = await viewer.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, -200);
+        await expect.poll(async () => (await layer.getAttribute("style")) || "").toMatch(/scale\((1\.[1-9]|[2-6])/);
+        await page.keyboard.press("Escape");
+        // A video: the first wheel zooms it too
+        await page.getByTestId("photo-tile").nth(1).click();
+        const video = page.getByRole("dialog", { name: "VID_0002.mp4" });
+        const vlayer = video.locator(".will-change-transform");
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+        await page.mouse.wheel(0, -200);
+        await expect.poll(async () => (await vlayer.getAttribute("style")) || "").toMatch(/scale\((1\.[1-9]|[2-6])/);
     });
 
     test("@phone Photos is in the More sheet", async ({ page }) => {

@@ -232,7 +232,47 @@ const setPhotoFlags = (id, data) => {
     if (data.removed) { f.photo_removed = true; f.photo_trashed = false; }
     PHOTO_FLAGS.set(id, f);
 };
-const photosWith = (test) => PHOTOS.map((f) => ({ ...f, ...flagsOf(f.id) })).filter((f) => !f.photo_removed && test(f));
+// Photos' Locked folder: its own PIN ("1234" once set up), unlocked until Lock; locked items leave every other list
+const LOCKED = { pin: null, unlocked: false, ids: new Set() };
+const resetLocked = () => { LOCKED.pin = null; LOCKED.unlocked = false; LOCKED.ids.clear(); };
+const lockedStatus = () => ({ is_setup: Boolean(LOCKED.pin), is_unlocked: LOCKED.unlocked, remaining_seconds: LOCKED.unlocked ? 300 : 0, can_reset: true });
+const photosWith = (test, locked = false) => PHOTOS.map((f) => ({ ...f, ...flagsOf(f.id), photo_locked: LOCKED.ids.has(f.id) }))
+    .filter((f) => !f.photo_removed && f.photo_locked === locked && test(f));
+const lockedRoute = (req, res, url, body) => {
+    const action = url.pathname.slice("/photos/locked/".length);
+    if (req.method === "GET") return action === "status" ? send(res, 200, lockedStatus()) : send(res, 404, { detail: "Not found" });
+    requests.push({ method: req.method, path: url.pathname, body });
+    const data = JSON.parse(body || "{}");
+    const pinOk = (pin) => /^\d{4}$/.test(pin || "");
+    if (action === "setup") {
+        if (LOCKED.pin) return send(res, 409, { detail: "The Locked folder already has a PIN." });
+        if (!pinOk(data.pin)) return send(res, 400, { detail: "The PIN is 4 digits." });
+        LOCKED.pin = data.pin;
+        LOCKED.unlocked = true;
+        return send(res, 200, { success: true });
+    }
+    if (action === "unlock") {
+        if (!LOCKED.pin) return send(res, 404, { detail: "Set up the Locked folder first." });
+        if (data.pin !== LOCKED.pin) return send(res, 401, { detail: "Wrong PIN." });
+        LOCKED.unlocked = true;
+        return send(res, 200, { success: true });
+    }
+    if (action === "lock") { LOCKED.unlocked = false; return send(res, 200, { success: true }); }
+    if (action === "forgot-pin/request-otp") return send(res, 200, { success: true, masked_email: "ow***er@example.com" });
+    if (action === "forgot-pin/reset") {
+        if (data.otp_code !== "123456") return send(res, 400, { detail: "That code is wrong or has expired." });
+        LOCKED.pin = data.new_pin;
+        LOCKED.unlocked = true;
+        return send(res, 200, { success: true });
+    }
+    if (action === "move") {
+        if (!LOCKED.pin) return send(res, 404, { detail: "Set up the Locked folder first." });
+        if (!data.locked && !LOCKED.unlocked) return send(res, 403, { detail: "Unlock your Locked folder first." });
+        data.file_ids.forEach((id) => (data.locked ? LOCKED.ids.add(id) : LOCKED.ids.delete(id)));
+        return send(res, 200, { changed: data.file_ids.length });
+    }
+    return send(res, 200, { success: true });
+};
 // Playlists: Liked music plus one of the user's, holding songs from /Home/Music
 const songById = (id) => FOLDERS["/Home/Music"].find((f) => String(f.id) === String(id));
 const PLAYLISTS = [];
@@ -403,7 +443,12 @@ const listFiles = (url) => {
     const p = (url.searchParams.get("path") || "/Home").replace(/\/+$/, "") || "/Home";
     const under = url.searchParams.get("under");
     // Photos: the backup, or one album (a folder in it); the backup folder itself lists its albums
+    const timeline = (f) => !f.photo_trashed && !f.archived;
     const all = p === "photos/favorites" ? photosWith((f) => f.photo_favorite && !f.photo_trashed)
+        : p === "photos/locked" ? photosWith(() => true, true)
+        : p === "photos/videos" ? photosWith((f) => timeline(f) && /\.(mp4|webm|mkv)$/i.test(f.file_name))
+        // Recently added: newest added first (here: the reverse of the timeline)
+        : p === "photos/recent" ? photosWith(timeline).reverse()
         : p === "photos/trash" ? photosWith((f) => f.photo_trashed)
         : p === "archive" ? photosWith((f) => f.archived && !f.photo_trashed)
         : p === "all" && under?.startsWith("/Home/Phone Backup") ? photosWith((f) => !f.photo_trashed && !f.archived && `${f.file_path}/`.startsWith(`${under}/`))
@@ -608,6 +653,7 @@ http.createServer((req, res) => {
                 resetProtection();
                 resetShares();
                 PHOTO_FLAGS.clear();
+                resetLocked();
                 UNLOCK = null;
                 SERVER = { archives_enabled: true, cloud_enabled: false };
                 MACHINES = freshMachines();
@@ -615,6 +661,8 @@ http.createServer((req, res) => {
             return send(res, 200, requests);
         }
         if (url.pathname.startsWith("/shares/") || url.pathname.startsWith("/share-links/")) return shareRoute(req, res, url, body);
+        if (url.pathname.startsWith("/photos/locked/")) return lockedRoute(req, res, url, body);
+        if (url.pathname === "/files" && url.searchParams.get("path") === "photos/locked" && !LOCKED.unlocked) return send(res, 403, { detail: "Unlock your Locked folder first." });
         if (url.pathname.startsWith("/files/playlists")) {
             if (req.method !== "GET") requests.push({ method: req.method, path: url.pathname, body });
             return playlistRoute(req, res, url, body);

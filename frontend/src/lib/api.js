@@ -241,6 +241,19 @@ export const api = {
     setLiked: (fileId, liked) => post('/files/playlists/like', { file_id: fileId, liked }, { fallback: 'Failed to update Liked music' }),
     // Photos: photos and videos in one folder tree (the phone backup), newest taken first
     fetchMedia: (under, page, pageSize) => request('/files', { query: { path: 'all', kind: 'media', under, page, page_size: pageSize, sort_by: 'taken', sort_order: 'desc' }, timeout: 15000, fallback: 'Failed to fetch photos' }),
+    // One of Photos' own lists: "photos/favorites", "archive", "photos/trash", "photos/videos",
+    // "photos/recent" (sortBy "added") or "photos/locked" (403 while the Locked folder is locked)
+    fetchPhotosList: (path, page, pageSize, { under, sortBy = 'taken' } = {}) => request('/files', { query: { path, under, page, page_size: pageSize, sort_by: sortBy, sort_order: 'desc' }, timeout: 15000, fallback: 'Failed to fetch photos' }),
+    // Photos' Locked folder: its own 4-digit PIN (not the Private Vault's), the same as in the app
+    lockedStatus: () => request('/photos/locked/status', { fallback: "Couldn't check the Locked folder" }),
+    lockedSetup: (pin) => post('/photos/locked/setup', { pin }, { fallback: "Couldn't set the PIN" }),
+    lockedUnlock: (pin) => post('/photos/locked/unlock', { pin }, { fallback: 'Wrong PIN.' }),
+    lockedLock: () => post('/photos/locked/lock', undefined, { fallback: "Couldn't lock it" }),
+    lockedChangePin: (currentPin, newPin) => post('/photos/locked/change-pin', { current_pin: currentPin, new_pin: newPin }, { fallback: "Couldn't change the PIN" }),
+    lockedForgotPin: () => post('/photos/locked/forgot-pin/request-otp', undefined, { fallback: "Couldn't send the code" }),
+    lockedResetPin: (otpCode, newPin) => post('/photos/locked/forgot-pin/reset', { otp_code: otpCode, new_pin: newPin }, { fallback: "Couldn't reset the PIN" }),
+    // locked true: into the Locked folder; false: back to Photos. Answers { changed }
+    lockedMove: (fileIds, locked) => post('/photos/locked/move', { file_ids: fileIds, locked }, { fallback: "Couldn't move them" }),
     toggleStar: (fileId, starred) => post('/files/star', { file_id: fileId, starred }, { fallback: 'Failed to update star status' }),
     // A protected item (or one inside a protected folder) can't be deleted: the server answers 423
     // with a message saying why (see features/protection)

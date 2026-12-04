@@ -2,12 +2,14 @@ package com.backendforge.telestore.ui.photos
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +27,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,10 +55,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,7 +72,6 @@ import com.backendforge.telestore.core.FileItem
 import com.backendforge.telestore.core.FileKind
 import com.backendforge.telestore.core.PhotoAction
 import com.backendforge.telestore.core.PhotoCollection
-import com.backendforge.telestore.core.SortBy
 import com.backendforge.telestore.core.Timeline
 import com.backendforge.telestore.core.photos
 import com.backendforge.telestore.data.AppContainer
@@ -72,7 +84,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** An album, Favourites, Archive or Trash: the photos and videos in it, newest first, page by page. */
+/** An album, Favourites, Archive, Trash, Videos, Recently added or the Locked folder: its photos and videos, newest first, page by page. */
 class PhotoCollectionViewModel(
     private val container: AppContainer,
     val collection: PhotoCollection,
@@ -113,7 +125,7 @@ class PhotoCollectionViewModel(
         val listing = collection.request(albumPath)
         try {
             val next = container.api().listFiles(
-                path = listing.path, page = page + 1, pageSize = PAGE, sortBy = SortBy.TAKEN, ascending = false,
+                path = listing.path, page = page + 1, pageSize = PAGE, sortBy = listing.sort, ascending = false,
                 mediaOnly = listing.mediaOnly, under = listing.under,
             )
             page += 1
@@ -198,6 +210,8 @@ fun PhotoCollectionScreen(
     onBack: () -> Unit,
     /** The viewer, with this grid's photos and where to start. */
     onOpenPhotos: (List<PhotoSource>, Int) -> Unit,
+    /** Buttons at the right of the top bar (the Locked folder's Lock). */
+    topActions: @Composable RowScope.() -> Unit = {},
 ) = PhotosTheme {
     val state by vm.state.collectAsStateWithLifecycle()
     val api = container.api()
@@ -207,6 +221,8 @@ fun PhotoCollectionScreen(
     var confirmEmpty by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val selecting = state.selected.isNotEmpty()
+    val scope = rememberCoroutineScope()
+    val lockGuard = rememberLockGuard(container) { scope.launch { snackbar.showSnackbar(it) } }
 
     LaunchedEffect(state.message) {
         state.message?.let { snackbar.showSnackbar(it); vm.dismissMessage() }
@@ -219,6 +235,7 @@ fun PhotoCollectionScreen(
     }
 
     val rows = remember(state.items) {
+        if (!collection.byDay) return@remember state.items.map<FileItem, GridRow> { GridRow.Photo(it) }
         Timeline.days(state.items).flatMapIndexed { i, day -> listOf<GridRow>(GridRow.Day("day-$i-${day.date}", day.label)) + day.items.map { GridRow.Photo(it) } }
     }
 
@@ -241,6 +258,7 @@ fun PhotoCollectionScreen(
                     }
                 },
                 actions = {
+                    if (!selecting) topActions()
                     if (!selecting && collection == PhotoCollection.TRASH && state.items.isNotEmpty()) {
                         TextButton(onClick = { confirmEmpty = true }) { Text("Empty trash") }
                     }
@@ -251,8 +269,12 @@ fun PhotoCollectionScreen(
             if (selecting) BottomAppBar {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     collection.actions.forEach { action ->
-                        TextButton(onClick = { if (action == PhotoAction.DELETE_FOREVER) confirmDelete = true else vm.apply(action) }) {
-                            Text(action.label, color = if (action == PhotoAction.DELETE_FOREVER) MaterialTheme.colorScheme.error else Color.Unspecified)
+                        SelectionAction(action) {
+                            when (action) {
+                                PhotoAction.DELETE_FOREVER -> confirmDelete = true
+                                PhotoAction.LOCK -> lockGuard.run { vm.apply(action) }
+                                else -> vm.apply(action)
+                            }
                         }
                     }
                 }
@@ -272,6 +294,9 @@ fun PhotoCollectionScreen(
                         PhotoCollection.ARCHIVE -> "Archived photos stay out of your timeline."
                         PhotoCollection.TRASH -> "Nothing in Trash."
                         PhotoCollection.ALBUM -> "This album is empty."
+                        PhotoCollection.VIDEOS -> "No videos yet."
+                        PhotoCollection.RECENT -> "Nothing added yet."
+                        PhotoCollection.LOCKED -> "Nothing here yet. Use \"Move to Locked folder\" on a photo to hide it here."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.Center).padding(32.dp),
                 )
@@ -318,6 +343,7 @@ fun PhotoCollectionScreen(
         }
     }
 
+    LockGuardDialog(lockGuard, container)
     if (confirmEmpty) AlertDialog(
         onDismissRequest = { confirmEmpty = false },
         title = { Text("Empty trash?") },
@@ -332,6 +358,35 @@ fun PhotoCollectionScreen(
         confirmButton = { TextButton(onClick = { confirmDelete = false; vm.apply(PhotoAction.DELETE_FOREVER) }) { Text("Delete forever", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
     )
+}
+
+/** A selection's action at the bottom: its icon over its name. */
+@Composable
+private fun SelectionAction(action: PhotoAction, onClick: () -> Unit) {
+    val icon = when (action) {
+        PhotoAction.FAVORITE -> Icons.Outlined.StarOutline
+        PhotoAction.UNFAVORITE -> Icons.Filled.Star
+        PhotoAction.ARCHIVE -> Icons.Outlined.Archive
+        PhotoAction.UNARCHIVE -> Icons.Outlined.Unarchive
+        PhotoAction.TRASH -> Icons.Outlined.Delete
+        PhotoAction.RESTORE -> Icons.Outlined.RestoreFromTrash
+        PhotoAction.DELETE_FOREVER -> Icons.Outlined.DeleteForever
+        PhotoAction.LOCK -> Icons.Outlined.Lock
+        PhotoAction.UNLOCK -> Icons.Outlined.LockOpen
+    }
+    val tint = if (action == PhotoAction.DELETE_FOREVER) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    val label = when (action) {
+        PhotoAction.TRASH -> "Trash"
+        PhotoAction.UNFAVORITE -> "Unfavourite"
+        else -> action.label
+    }
+    Column(
+        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint)
+        Text(label, color = tint, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

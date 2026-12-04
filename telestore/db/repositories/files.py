@@ -84,6 +84,8 @@ class FileData:
     photo_favorite: bool = False
     photo_trashed: bool = False
     photo_trashed_at: str = None
+    # In Photos' Locked folder: hidden everywhere (is_vault is set too) until its own PIN opens it
+    photo_locked: bool = False
     caption: str = None  # the owner's caption on a photo (not the Telegram message's)
     place: str = None  # where a photo was taken, as set by the owner ("Gandhinagar, Gujarat")
     latitude: float = None  # the owner's location for the photo (overrides the photo's own GPS)
@@ -389,6 +391,12 @@ class Files(Collection):
                 base_query["owner_id"] = owner_id
             return base_query
         
+        # Photos' Videos and Recently added: the timeline's photos and videos (only videos for
+        # Videos), sorted by the caller (Recently added by when they were added: sort_by=added)
+        photos_view = path if path in ("photos/videos", "photos/recent") else None
+        if photos_view:
+            path, kind = "all", "media"
+
         search = (q or "").strip()
         if search:
             import re
@@ -416,6 +424,9 @@ class Files(Collection):
         # Photos' own Favourites (not Files' Starred)
         elif path == "photos/favorites":
             query = build_query({"photo_favorite": True, **_IN_PHOTOS, "$or": _MEDIA})
+        # Photos' Locked folder (the route lets it through only while it's unlocked with its PIN)
+        elif path == "photos/locked":
+            query = build_query({"photo_locked": True, "trashed": {"$ne": True}, "photo_removed": {"$ne": True}, "$or": _MEDIA})
         # Photos' own Trash: what was deleted in Photos (its files stay in Files)
         elif path == "photos/trash":
             _expire_photos_trash(self, owner_id)
@@ -442,6 +453,9 @@ class Files(Collection):
                 query["photo_trashed"] = {"$ne": True}
                 query["photo_removed"] = {"$ne": True}
                 query["$or"] = _MEDIA
+                if photos_view == "photos/videos":
+                    rule = KIND_FILTERS["video"]
+                    query["$or"] = [{"file_type": rule[0]}, {"file_name": {"$regex": rule[1], "$options": "i"}}]
             elif kind_rule and kind_rule[0] == "document":
                 # "document" is also what everything unrecognised is stored as (apk, zip…), so
                 # documents are matched by extension only
@@ -495,6 +509,7 @@ class Files(Collection):
                 photo_favorite=bool(file_dict.get("photo_favorite", False)),
                 photo_trashed=bool(file_dict.get("photo_trashed", False)),
                 photo_trashed_at=file_dict.get("photo_trashed_at"),
+                photo_locked=bool(file_dict.get("photo_locked", False)),
                 caption=file_dict.get("caption"),
                 place=file_dict.get("place"),
                 latitude=file_dict.get("latitude"),
@@ -513,7 +528,9 @@ class Files(Collection):
                 "date": "modified_date",
                 "modified_date": "modified_date",
                 "size": "file_size",
-                "file_size": "file_size"
+                "file_size": "file_size",
+                # When it was added to TeleStore (Photos' Recently added): the id is made then
+                "added": "_id",
             }
             target_field = field_map.get(sort_by, "modified_date")
             target_dir = 1 if (sort_order in (1, "1", "asc", "ASC")) else -1

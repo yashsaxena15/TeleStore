@@ -118,6 +118,23 @@ class TeleStoreApi(
     })
     suspend fun vaultUnlock(pin: String): MessageReply = post(url("vault/unlock"), buildJsonObject { put("pin", pin) })
     suspend fun vaultLock(): MessageReply = post(url("vault/lock"), buildJsonObject { })
+
+    // ── Photos' Locked folder (its own PIN, separate from the vault) ─────────────
+    suspend fun lockedStatus(): LockedStatus = get(url("photos/locked/status"))
+    suspend fun lockedSetUp(pin: String): MessageReply = post(url("photos/locked/setup"), buildJsonObject { put("pin", pin) })
+    suspend fun lockedUnlock(pin: String): MessageReply = post(url("photos/locked/unlock"), buildJsonObject { put("pin", pin) })
+    suspend fun lockedLock(): MessageReply = post(url("photos/locked/lock"), buildJsonObject { })
+    suspend fun lockedForgotCode(): LockedCode = post(url("photos/locked/forgot-pin/request-otp"), buildJsonObject { })
+    suspend fun lockedResetPin(code: String, newPin: String): MessageReply = post(url("photos/locked/forgot-pin/reset"), buildJsonObject {
+        put("otp_code", code.trim())
+        put("new_pin", newPin)
+    })
+
+    /** Into the Locked folder (hidden everywhere else) or back out to Photos. Returns how many moved. */
+    suspend fun lockedMove(items: List<FileItem>, locked: Boolean): Int = post<JsonObject>(url("photos/locked/move"), buildJsonObject {
+        put("file_ids", JsonArray(items.map { JsonPrimitive(it.id) }))
+        put("locked", locked)
+    })["changed"]?.jsonPrimitive?.intOrNull ?: 0
     suspend fun vaultForgotCode(): MessageReply = post(url("vault/forgot-pin/request-otp"), buildJsonObject { })
     suspend fun vaultResetPin(code: String, newPin: String): MessageReply = post(url("vault/forgot-pin/reset"), buildJsonObject {
         put("otp_code", code.trim())

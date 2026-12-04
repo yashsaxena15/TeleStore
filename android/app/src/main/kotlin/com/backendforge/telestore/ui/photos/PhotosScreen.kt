@@ -59,6 +59,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MobileOff
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarOutline
@@ -208,6 +209,7 @@ fun PhotosScreen(
     val grid = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val lockGuard = rememberLockGuard(container) { scope.launch { snackbar.showSnackbar(it) } }
     var accountSheet by remember { mutableStateOf(false) }
     var createSheet by remember { mutableStateOf(false) }
     var newAlbum by remember { mutableStateOf(false) }
@@ -487,7 +489,6 @@ fun PhotosScreen(
                     TopBar(
                         ring = ring, panelOpen = panelOpen, initial = initial,
                         onPanel = { panelOpen = !panelOpen },
-                        onCollections = onAlbums,
                         onCreate = { createSheet = true },
                         onNotifications = onNotifications,
                         onAccount = { accountSheet = true },
@@ -533,6 +534,7 @@ fun PhotosScreen(
                 onStar = vm::starSelected,
                 onDownload = vm::downloadSelected,
                 onTrash = vm::trashSelected,
+                onLock = { lockGuard.run(vm::lockSelected) },
                 onBackUp = {
                     if (!vm.backUpSelected()) {
                         Toast.makeText(context, "Backup is off. Turn it on to back up these photos.", Toast.LENGTH_LONG).show()
@@ -561,6 +563,7 @@ fun PhotosScreen(
             onDismiss = { allAlbums = false },
         )
     }
+    LockGuardDialog(lockGuard, container)
     if (newAlbumForSelection) {
         NewAlbumDialog(
             onCreate = { name ->
@@ -622,14 +625,13 @@ private fun Cell.dayIndex(): Int = when (this) {
 private fun sameMonth(a: LocalDate?, b: LocalDate?): Boolean =
     a == b || (a != null && b != null && a.year == b.year && a.month == b.month)
 
-/** Backup pill (or the logo when all is backed up) on the left; +, bell and account on the right. */
+/** Backup pill (or the logo when all is backed up) on the left; +, bell and account on the right (Collections is a tab). */
 @Composable
 private fun TopBar(
     ring: BackupRing,
     panelOpen: Boolean,
     initial: String,
     onPanel: () -> Unit,
-    onCollections: () -> Unit,
     onCreate: () -> Unit,
     onNotifications: () -> Unit,
     onAccount: () -> Unit,
@@ -649,7 +651,6 @@ private fun TopBar(
             else -> BackupPill(ring, onPanel)
         }
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = onCollections) { Icon(Icons.Outlined.Collections, contentDescription = "Collections", modifier = Modifier.size(26.dp)) }
         IconButton(onClick = onCreate) { Icon(Icons.Outlined.Add, contentDescription = "Create", modifier = Modifier.size(28.dp)) }
         IconButton(onClick = onNotifications) { Icon(Icons.Outlined.Notifications, contentDescription = "Notifications", modifier = Modifier.size(26.dp)) }
         Avatar(initial, ring, onAccount)
@@ -866,6 +867,7 @@ private fun SelectionSheet(
     onStar: () -> Unit,
     onDownload: () -> Unit,
     onTrash: () -> Unit,
+    onLock: () -> Unit,
     onBackUp: () -> Unit,
     onDeleteFromDevice: () -> Unit,
     /** Tapped an action that needs the photos in TeleStore while none of them is. */
@@ -888,6 +890,7 @@ private fun SelectionSheet(
                 item { SheetAction(Icons.Outlined.StarOutline, "Favourite", dimmed = !inCloud) { if (inCloud) onStar() else onNeedsBackup() } }
                 item { SheetAction(Icons.Outlined.Download, "Download", dimmed = !inCloud) { if (inCloud) onDownload() else onNeedsBackup() } }
                 item { SheetAction(Icons.Outlined.Delete, "Trash", dimmed = !inCloud || protectedCount > 0) { if (inCloud) onTrash() else onNeedsBackup() } }
+                item { SheetAction(Icons.Outlined.Lock, "Move to Locked folder", dimmed = !inCloud) { if (inCloud) onLock() else onNeedsBackup() } }
                 if (notBackedUp > 0) item { SheetAction(Icons.Outlined.CloudUpload, "Back up", onClick = onBackUp) }
                 if (canFree) item { SheetAction(Icons.Outlined.MobileOff, "Delete from device", onClick = onDeleteFromDevice) }
             }

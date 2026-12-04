@@ -52,6 +52,8 @@ data class FileItem(
     @SerialName("photo_favorite") val photoFavorite: Boolean = false,
     @SerialName("photo_trashed") val photoTrashed: Boolean = false,
     @SerialName("photo_trashed_at") val photoTrashedAt: String? = null,
+    /** In Photos' Locked folder: hidden everywhere else until its own PIN opens it. */
+    @SerialName("photo_locked") val photoLocked: Boolean = false,
     /** The owner's caption on a photo (Photos' "Add a caption"). */
     val caption: String? = null,
     /** Where the owner says a photo was taken ("Gandhinagar, Gujarat"). */
@@ -100,7 +102,11 @@ data class MessageReply(val message: String? = null)
 @Serializable
 data class StarReply(val starred: Boolean = false)
 
-enum class SortBy(val wire: String) { NAME("name"), DATE("date"), SIZE("size"), TAKEN("taken") }
+enum class SortBy(val wire: String) {
+    NAME("name"), DATE("date"), SIZE("size"), TAKEN("taken"),
+    /** When it was added to TeleStore (Photos' Recently added). */
+    ADDED("added"),
+}
 
 /** What a folder holds, counting its subfolders (GET /folders/stats). */
 @Serializable
