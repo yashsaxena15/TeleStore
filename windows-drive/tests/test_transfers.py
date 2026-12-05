@@ -69,6 +69,40 @@ def test_cancel_takes_the_files_off_the_drive(tmp_path):
     d.close()
 
 
+def test_a_cancelled_upload_leaves_no_copy_behind(tmp_path):
+    d = Drive(tmp_path)
+    d.uploads.set_telegram_ready(False)
+    d.write_file("/Home/a.txt", b"a")
+    (job,) = d.uploads.all()
+    d.fs.by_job.pop(job.id)  # the drive doesn't hold it (e.g. it came from the list on disk)
+    d.fs.cancel_jobs([job.id])
+    assert not os.path.exists(job.local) and os.listdir(d.fs.staging) == []
+    d.close()
+
+
+def test_uploads_keep_starting_after_the_list_fails_to_save(tmp_path):
+    d = Drive(tmp_path)
+    d.uploads.set_telegram_ready(False)
+    real = d.uploads.save_now
+    calls = []
+
+    def broken():
+        calls.append(1)
+        if len(calls) == 1:
+            raise TypeError("boom")
+        real()
+
+    d.uploads.save_now = broken
+    d.write_file("/Home/a.txt", b"a")
+    deadline = time.time() + 5
+    while not calls and time.time() < deadline:
+        time.sleep(0.05)
+    d.uploads.set_telegram_ready(True)
+    d.settle()
+    assert calls and [j.status for j in d.uploads.all()] == [DONE]
+    d.close()
+
+
 def test_half_sent_parts_are_kept_across_a_restart(tmp_path):
     tg = FakeTelegram()
     server = FakeServer(tg)
@@ -76,7 +110,8 @@ def test_half_sent_parts_are_kept_across_a_restart(tmp_path):
     up = Uploads(server, tg, None, path)
     job = up.add(str(tmp_path / "f"), "/Home", "big.bin", 10)
     job.status = "uploading"
-    job.resume["1"] = {"file_id": 42, "total": 9, "done": [0, 1, 2], "changed": lambda: None}
+    # What the upload itself puts there: the queue's own method (copying it used to crash the save)
+    job.resume["1"] = {"file_id": 42, "total": 9, "done": [0, 1, 2], "changed": up._changed}
     up.save_now()
     again = Uploads(server, tg, None, path)
     (loaded,) = again.all()

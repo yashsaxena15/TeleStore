@@ -382,8 +382,12 @@ class DriveFS:
         """Transfers' Remove: the upload stops and its file leaves the drive."""
         with self.lock:
             node = self.by_job.pop(job_id, None)
+            job = self.uploads.get(job_id)
             self.uploads.cancel(job_id)
-            if node is not None:
+            if node is None:  # not in the drive's tree (yet): its copy on this PC goes now, not at the next start
+                if job is not None and os.path.abspath(job.local).startswith(os.path.abspath(self.staging) + os.sep):
+                    _remove(job.local)
+            else:
                 node.job = None
                 if not node.writers:
                     self.tree.drop_pending(node)
