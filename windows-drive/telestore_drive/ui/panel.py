@@ -192,7 +192,8 @@ class TransfersTab(QWidget):
         if state == FAILED:
             return f"Failed ({g['failed']}) · {files}{sizes} · right-click › Retry"
         old = self.speeds.get(g["id"], 0.0)
-        speed = g["speed"] if not old else old * 0.7 + g["speed"] * 0.3
+        # Smoothed while bytes go; nothing going is shown at once (not as a speed that slowly fades)
+        speed = 0.0 if not g["speed"] else (old * 0.7 + g["speed"] * 0.3 if old else g["speed"])
         self.speeds[g["id"]] = speed
         if state == WAITING:
             waiting = "Waiting for Telegram" if not self.service.uploads.telegram_ready else "Waiting"
@@ -200,6 +201,10 @@ class TransfersTab(QWidget):
         text = f"{pct}% · {files}{sizes}"
         if speed > 0:
             text += f" · {size_text(speed)}/s · {eta_text((g['size'] - g['sent']) / speed)}"
+        else:  # why nothing is going (e.g. "Telegram asks to wait 3 s")
+            why = next((j.error for j in g["jobs"] if j.status == UPLOADING and j.error), "")
+            if why:
+                text += f" · {why}"
         if g["failed"]:
             text += f" · {g['failed']} failed"
         return text
@@ -280,7 +285,8 @@ def _set(item, column: int, text: str) -> None:
 def _job_text(job, telegram_ready: bool) -> str:
     pct = int(job.sent * 100 / job.size) if job.size else 0
     if job.status == UPLOADING:
-        text = f"{pct}% of {size_text(job.size)}" + (f" · {size_text(job.speed)}/s" if job.speed else "")
+        speed = job.live_speed()
+        text = f"{pct}% of {size_text(job.size)}" + (f" · {size_text(speed)}/s" if speed else "")
     elif job.status == WAITING:
         text = ("Waiting" if telegram_ready else "Waiting for Telegram") + f" · {size_text(job.size)}"
     else:

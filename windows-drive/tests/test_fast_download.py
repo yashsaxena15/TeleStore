@@ -24,7 +24,7 @@ class _Session:
         self.asked, self.in_flight, self.most = [], 0, 0
         self.behaviour = behaviour or (lambda req: None)
 
-    async def invoke(self, req, sleep_threshold=None):
+    async def invoke(self, req, **_kw):
         self.asked.append(req.offset)
         self.in_flight += 1
         self.most = max(self.most, self.in_flight)
@@ -104,3 +104,42 @@ def test_stopping_early_cancels_the_pieces_ahead():
         async for piece in r.read(_message(), 0, len(DATA) - 1):
             return piece
     assert asyncio.run(first_only()) == DATA[:fd.CHUNK]
+
+
+def test_a_connection_that_stops_answering_is_given_up_on_and_the_piece_fetched_again(monkeypatch):
+    monkeypatch.setattr(fd, "PIECE_TIMEOUT", 0.05)
+    hung = {"n": 0}
+    s = _Session()
+    real_invoke = s.invoke
+
+    async def invoke(req, **kw):
+        assert kw.get("retries") == 0  # not the library's minutes of retries on a dead connection
+        if req.offset == fd.CHUNK and hung["n"] == 0:
+            hung["n"] += 1
+            await asyncio.Event().wait()  # never answers
+        return await real_invoke(req, **kw)
+    s.invoke = invoke
+    dropped = []
+    r = _reader(s)
+
+    async def drop(dc_id, session):
+        dropped.append(session)
+    r._drop = drop
+    assert asyncio.run(_all(r, 0, len(DATA) - 1)) == DATA
+    assert dropped == [s]  # a fresh connection is opened for the next try
+
+
+def test_a_network_drop_is_waited_out_but_other_errors_are_not(monkeypatch):
+    monkeypatch.setattr(fd.asyncio, "sleep", _no_wait())
+    down = {"n": 0}
+
+    def offline(req):
+        if req.offset == 0 and down["n"] < fd.ATTEMPTS + 3:  # more tries than ATTEMPTS: within PATIENCE
+            down["n"] += 1
+            raise ConnectionError("The network location cannot be reached")
+    assert asyncio.run(_all(_reader(_Session(offline)), 0, len(DATA) - 1)) == DATA
+
+    def refused(req):
+        raise RuntimeError("FILE_ID_INVALID")
+    with pytest.raises(RuntimeError):
+        asyncio.run(_all(_reader(_Session(refused)), 0, 10))

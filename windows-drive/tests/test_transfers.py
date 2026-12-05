@@ -7,7 +7,7 @@ from fakes import FakeServer, FakeTelegram
 from test_drive import Drive
 
 from telestore_drive.settings import Settings
-from telestore_drive.uploads import DONE, PAUSED, Job, Uploads, eta_text, group_stats
+from telestore_drive.uploads import DONE, FAILED, GONE, PAUSED, UPLOADING, Job, Uploads, eta_text, group_stats
 
 
 def test_a_folder_copied_in_is_one_group_and_loose_files_are_another(tmp_path):
@@ -165,3 +165,36 @@ def test_a_cache_folder_that_cant_be_used_falls_back_for_now(tmp_path):
     blocker.write_text("x")
     folder, problem = svc.choose_cache_folder(str(blocker / "sub"))
     assert problem and folder != str(blocker / "sub")
+
+
+def test_a_resumed_part_doesnt_wait_for_the_speed_cap(tmp_path):
+    # The first report of a part is what went before (here all of it): with a 1 KB/s cap the old code
+    # waited 100 s for it before sending anything
+    d = Drive(tmp_path)
+    d.uploads.set_speed_limit(1)
+    d.write_file("/Home/a.bin", b"a" * 100_000)
+    d.settle(5)
+    d.close()
+
+
+def test_no_speed_is_shown_once_nothing_moves():
+    job = Job(local="x", dest="/Home", name="a", size=10, status=UPLOADING, speed=5000.0)
+    job.moved = time.time()
+    assert job.live_speed() == 5000.0
+    job.moved = time.time() - 30  # a wait, or a lost connection
+    assert job.live_speed() == 0.0
+    assert group_stats([job])[0]["speed"] == 0.0
+
+
+def test_a_copy_that_is_gone_says_to_copy_the_file_again(tmp_path):
+    d = Drive(tmp_path)
+    d.uploads.set_telegram_ready(False)
+    d.write_file("/Home/a.txt", b"a")
+    (job,) = d.uploads.all()
+    os.remove(job.local)
+    d.uploads.set_telegram_ready(True)
+    deadline = time.time() + 5
+    while job.status != FAILED and time.time() < deadline:
+        time.sleep(0.05)
+    assert job.status == FAILED and job.error == GONE  # not tried again and again
+    d.close()

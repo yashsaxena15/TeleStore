@@ -51,6 +51,12 @@ class BlockCache:
             self.total += size
         self._evict()
 
+    def has(self, file_id: str, part: int, block: int) -> bool:
+        """Whether the block is here (without reading it)."""
+        key = self.key(file_id, part, block)
+        with self.lock:
+            return key in self.memory or key in self.index
+
     def get(self, file_id: str, part: int, block: int) -> Optional[bytes]:
         key = self.key(file_id, part, block)
         with self.lock:

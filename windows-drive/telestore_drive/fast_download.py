@@ -10,10 +10,15 @@ a range at once, spread over them, handing the bytes back in order. All reads sh
 pieces in flight, so several downloads and a video play side by side. A piece that fails is tried
 again; anything this can't read (a file served from Telegram's CDN) raises Unsupported, and the
 caller reads it the library's way.
+
+A connection that stops answering is given up on after PIECE_TIMEOUT seconds (the library would
+retry it for minutes) and a new one is opened, and while the network is down a piece keeps being
+tried for PATIENCE seconds, so a short drop of the internet only pauses a copy.
 """
 
 import asyncio
 import logging
+import time
 from typing import AsyncIterator, Dict, List
 
 from pyrogram import raw
@@ -24,6 +29,9 @@ from pyrogram.session import Auth, Session
 log = logging.getLogger("telestore.fast_download")
 CHUNK = 1024 * 1024  # Telegram's largest piece; offsets stay multiples of it
 ATTEMPTS = 5
+PIECE_TIMEOUT = 15  # seconds for one 1 MB piece before its connection counts as broken
+OPEN_TIMEOUT = 30
+PATIENCE = 120  # seconds a piece keeps being tried while the network is down
 
 
 class Unsupported(Exception):
@@ -81,7 +89,7 @@ class FastReader:
         test = await storage.test_mode()
         key = await storage.auth_key() if dc_id == home else await Auth(self.client, dc_id, test).create()
         session = Session(self.client, dc_id, key, test, is_media=True)
-        await session.start()
+        await asyncio.wait_for(session.start(), OPEN_TIMEOUT)
         if dc_id != home:
             exported = await self.client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc_id))
             await session.invoke(raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes))
@@ -93,18 +101,22 @@ class FastReader:
         if session in pool:
             pool.remove(session)
         try:
-            await session.stop()
+            await asyncio.wait_for(session.stop(), 5)  # a broken connection mustn't hold this up
         except Exception:
             pass
 
     async def _piece(self, dc_id: int, location, index: int) -> bytes:
-        for attempt in range(1, ATTEMPTS + 1):
-            session = await self._session(dc_id)
+        give_up_at = time.monotonic() + PATIENCE
+        attempt = 0
+        while True:
+            attempt += 1
+            session = None
             try:
+                session = await self._session(dc_id)
                 async with self.pieces:
-                    r = await session.invoke(raw.functions.upload.GetFile(
+                    r = await asyncio.wait_for(session.invoke(raw.functions.upload.GetFile(
                         location=location, offset=index * CHUNK, limit=CHUNK, precise=False, cdn_supported=False),
-                        sleep_threshold=30)
+                        retries=0, timeout=PIECE_TIMEOUT, sleep_threshold=30), PIECE_TIMEOUT * 1.3)
                 if isinstance(r, raw.types.upload.File):
                     return r.bytes
                 raise Unsupported(type(r).__name__)  # e.g. FileCdnRedirect
@@ -113,15 +125,16 @@ class FastReader:
             except tg_errors.FileReferenceExpired as e:
                 raise ReferenceExpired() from e
             except tg_errors.FloodWait as e:
+                log.info(f"Telegram asked to wait {e.value} s before piece {index}")
                 await asyncio.sleep(int(e.value) + 1)
             except Exception as e:
-                if attempt == ATTEMPTS:
+                network = isinstance(e, (OSError, ConnectionError, TimeoutError, asyncio.TimeoutError))
+                if attempt >= ATTEMPTS and (not network or time.monotonic() >= give_up_at):
                     raise
                 log.info(f"Piece {index} failed ({type(e).__name__}: {e}); trying again")
-                if isinstance(e, (OSError, ConnectionError, TimeoutError)):
-                    await self._drop(dc_id, session)
+                if network and session is not None:
+                    await self._drop(dc_id, session)  # the next try opens a fresh connection
                 await asyncio.sleep(min(8, attempt * 1.5))
-        raise IOError("unreachable")
 
     async def read(self, message, start: int, end: int) -> AsyncIterator[bytes]:
         """Bytes [start, end] of the message's file, in order, several pieces fetched at once."""

@@ -30,6 +30,8 @@ log = logging.getLogger("telestore.uploads")
 WAITING, UPLOADING, SAVING, DONE, FAILED, PAUSED = "waiting", "uploading", "saving", "done", "failed", "paused"
 BACKOFF = (30, 60, 120, 300, 600)  # seconds before each retry; then it stays failed
 KEEP_DONE = 100  # finished uploads kept in the list for Transfers
+STILL_SECONDS = 5  # an upload that sent nothing for this long shows no speed
+GONE = "The copy on this PC is gone: cancel this upload and copy the file into the drive again."
 
 
 @dataclass
@@ -54,6 +56,11 @@ class Job:
     group: str = ""  # files copied in together (see fs.DriveFS._group)
     group_name: str = ""
     group_root: str = ""
+    moved: float = 0.0  # when the last bytes went (time.time())
+
+    def live_speed(self) -> float:
+        """The speed now: 0 once nothing has gone for a few seconds (a wait, a lost connection)."""
+        return self.speed if self.status == UPLOADING and time.time() - self.moved < STILL_SECONDS else 0.0
 
 
 class Uploads:
@@ -319,8 +326,10 @@ class Uploads:
                 del self.jobs[job.id]
 
     async def _upload(self, job: Job) -> Optional[dict]:
-        if not os.path.isfile(job.local) or os.path.getsize(job.local) != job.size:
-            raise OSError("The file on this PC changed or isn't there any more.")
+        if not os.path.isfile(job.local):
+            raise OSError(GONE)
+        if os.path.getsize(job.local) != job.size:
+            raise OSError("The file on this PC changed while it waited to upload.")
         job.status, job.error = UPLOADING, ""
         plan = await asyncio.to_thread(self.api.prepare, job.dest, job.name, job.size)
         chat_id = int(plan["chat_id"])
@@ -333,20 +342,30 @@ class Uploads:
             key = str(part["part_index"])
             if key in job.done_parts:
                 continue
-            seen = {"n": 0}
+            seen = {"n": 0, "started": False}
 
             async def progress(current: int, total: int, base=done_before) -> None:
-                await self.limit.take(max(0, current - seen["n"]))  # waiting here keeps the speed cap
+                now = time.monotonic()
+                if not seen["started"]:
+                    # The first report of a resumed part is what went before: no speed-cap wait for it,
+                    # and the speed counts from here
+                    seen["started"] = True
+                    meter.update(t=now, bytes=base + current)
+                else:
+                    await self.limit.take(max(0, current - seen["n"]))  # waiting here keeps the speed cap
+                    now = time.monotonic()
                 seen["n"] = current
                 job.sent = base + current
-                now = time.monotonic()
+                job.moved = time.time()
+                if job.error.startswith("Telegram asks to wait"):
+                    job.error = ""
                 if now - meter["t"] >= 1:
                     rate = max(0.0, (job.sent - meter["bytes"]) / (now - meter["t"]))
                     job.speed = rate if job.speed == 0 else job.speed * 0.6 + rate * 0.4
                     meter.update(t=now, bytes=job.sent)
 
             def reader(part=part):
-                seen["n"] = 0
+                seen["n"], seen["started"] = 0, False
                 return PartReader(job.local, part["start"], part["length"], part["file_name"])
 
             # The pieces sent of this part so far (kept on disk): a restart continues from there
@@ -387,7 +406,7 @@ def group_stats(jobs: List[Job]) -> List[dict]:
         g["files"] += 1
         g["size"] += job.size
         g["sent"] += job.size if job.status == DONE else min(job.sent, job.size)
-        g["speed"] += job.speed
+        g["speed"] += job.live_speed()
         g["last"] = max(g["last"], job.finished or job.created)
         if job.status == DONE:
             g["done"] += 1

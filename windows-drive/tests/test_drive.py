@@ -98,6 +98,24 @@ def test_a_file_is_read_straight_from_telegram_across_its_parts_and_kept(drive):
     assert drive.tg.reads == trips  # the second time it all comes from the cache
 
 
+def test_reading_in_order_fetches_the_next_blocks_before_they_are_asked_for(drive):
+    data = os.urandom(40 * BLOCK)
+    drive.server.add_file("/Home", "movie.mp4", data, part_size=50 * 1024 * 1024)
+    fh = drive.fs.open("/Home/movie.mp4", os.O_RDONLY)
+    file_id = drive.tree.find("/Home/movie.mp4").id
+    for n in range(10):  # File Explorer copying it: 1 MB at a time, in order
+        assert drive.fs.read("/Home/movie.mp4", BLOCK, n * BLOCK, fh) == data[n * BLOCK:(n + 1) * BLOCK]
+    deadline = time.time() + 5
+    while not drive.cache.has(file_id, 0, 25) and time.time() < deadline:
+        time.sleep(0.02)
+    assert drive.cache.has(file_id, 0, 25)  # already here, well before the copy gets there
+    reads = drive.tg.reads
+    for n in range(10, 20):
+        assert drive.fs.read("/Home/movie.mp4", BLOCK, n * BLOCK, fh) == data[n * BLOCK:(n + 1) * BLOCK]
+    assert drive.tg.reads <= reads + 1  # at most the next read-ahead, no waiting trip in between
+    drive.fs.release("/Home/movie.mp4", fh)
+
+
 def test_seeking_reads_only_near_where_it_jumped(drive):
     data = os.urandom(3 * 1024 * 1024)
     drive.server.add_file("/Home", "big.bin", data, part_size=50 * 1024 * 1024)

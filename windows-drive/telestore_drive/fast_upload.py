@@ -13,6 +13,12 @@ Resuming: Telegram keeps the pieces of an unfinished upload for a while, under t
 When the caller sets RESUME (a dict) around send_document, the id and the pieces already sent are
 kept in it, so after a pause, a lost connection or a restart of the PC the same upload carries on
 with only the missing pieces. If Telegram has forgotten them by then, the caller starts over.
+
+Telegram slows a free account down by asking it to wait a few seconds ("FloodWait") when too many
+pieces arrive at once. The pieces in flight for the whole account go through one Gate, which sends
+fewer at a time after such a wait and goes back up slowly while Telegram is happy. A connection that
+stops answering fails within seconds instead of being retried for minutes, and a network problem
+fails the upload (the caller tries again, keeping the pieces sent) rather than starting it over.
 """
 
 import asyncio
@@ -21,6 +27,7 @@ import inspect
 import io
 import logging
 import math
+import time
 from pathlib import PurePath
 
 from pyrogram import StopTransmission, raw
@@ -31,8 +38,56 @@ log = logging.getLogger("telestore.fast_upload")
 PIECE = 512 * 1024
 BIG = 10 * 1024 * 1024
 PIECE_ATTEMPTS = 5
+PIECE_TIMEOUT = 20  # seconds for Telegram to take one piece before its connection counts as broken
+ACCOUNT_MOST = 24  # pieces in flight for the whole account, at most
+ACCOUNT_LEAST = 3
+CALM_PIECES = 40  # pieces sent without a wait before one more may go at once
 # {"file_id": int, "total": int, "done": [piece numbers], "changed": callable}: see the module's notes
 RESUME: contextvars.ContextVar = contextvars.ContextVar("telestore_resume", default=None)
+# Called with a short text when Telegram asks to wait (shown on the upload's row)
+ON_WAIT: contextvars.ContextVar = contextvars.ContextVar("telestore_on_wait", default=None)
+
+
+class Gate:
+    """How many pieces may be in flight for the account: fewer after Telegram asks to wait, then
+    one more after every CALM_PIECES pieces that went through without a wait."""
+
+    def __init__(self, most: int = ACCOUNT_MOST, least: int = ACCOUNT_LEAST):
+        self.most, self.least = most, least
+        self.limit, self.busy, self.calm = most, 0, 0
+        self.quiet_at = 0.0  # one cut per wait: the pieces in flight all hear the same one
+
+    async def enter(self) -> None:
+        while self.busy >= self.limit:
+            await asyncio.sleep(0.05)
+        self.busy += 1
+
+    def leave(self) -> None:
+        self.busy = max(0, self.busy - 1)
+
+    def ok(self) -> None:
+        self.calm += 1
+        if self.calm >= CALM_PIECES and self.limit < self.most:
+            self.limit, self.calm = self.limit + 1, 0
+
+    def wait_asked(self, seconds: float) -> None:
+        self.calm = 0
+        now = time.monotonic()
+        if now >= self.quiet_at:
+            self.limit = max(self.least, self.limit * 2 // 3)
+            log.info(f"Telegram asked to wait {seconds} s; sending {self.limit} pieces at once now")
+        self.quiet_at = max(self.quiet_at, now + seconds + 1)
+
+
+def gate_for(client) -> Gate:
+    gate = getattr(client, "_telestore_gate", None)
+    if gate is None:
+        gate = Gate()
+        try:
+            client._telestore_gate = gate
+        except AttributeError:
+            pass
+    return gate
 
 
 class FastUploadError(Exception):
@@ -68,6 +123,8 @@ async def save_big_file(client, fp, file_size: int, file_name: str, progress=Non
         raise
     queue: asyncio.Queue = asyncio.Queue(maxsize=max(2, connections * per_connection))
     failure = []
+    gate = gate_for(client)
+    on_wait = ON_WAIT.get()
 
     async def worker(session):
         # After a failure, workers keep taking pieces off the queue (and drop them) until the end
@@ -79,31 +136,54 @@ async def save_big_file(client, fp, file_size: int, file_name: str, progress=Non
             if failure:
                 continue
             index, data = job
-            for attempt in range(1, PIECE_ATTEMPTS + 1):
+            attempt = 0
+            while True:
+                await gate.enter()
                 try:
+                    # Waits come back here (not slept through inside the library), so the gate hears them
                     ok = await session.invoke(raw.functions.upload.SaveBigFilePart(
-                        file_id=file_id, file_part=index, file_total_parts=total, bytes=data))
+                        file_id=file_id, file_part=index, file_total_parts=total, bytes=data),
+                        retries=0, timeout=PIECE_TIMEOUT, sleep_threshold=0)
                     if ok is False:
                         raise FastUploadError(f"Telegram refused piece {index}")
+                    gate.ok()
                     if resume is not None:
                         resume["done"].append(index)
                         changed = resume.get("changed")
                         if changed:
                             changed()
                     break
-                except tg_errors.FloodWait as e:
-                    await asyncio.sleep(int(e.value) + 1)
+                except (tg_errors.FloodWait, tg_errors.FloodPremiumWait) as e:
+                    seconds = int(e.value or 0)
+                    gate.wait_asked(seconds)
+                    if on_wait:
+                        on_wait(f"Telegram asks to wait {seconds} s")
+                    await asyncio.sleep(seconds + 1)  # a wait isn't a failed attempt
                 except (asyncio.CancelledError, StopTransmission):
                     raise
                 except Exception as e:
-                    if attempt == PIECE_ATTEMPTS:
+                    attempt += 1
+                    if attempt >= PIECE_ATTEMPTS:
                         failure.append(e)
                         break
                     await asyncio.sleep(min(10, 2 * attempt))
+                finally:
+                    gate.leave()
 
     workers = [asyncio.ensure_future(worker(s)) for s in sessions for _ in range(max(1, per_connection))]
+    shown = 0
+
+    async def report(current: int) -> None:
+        nonlocal shown
+        if progress and current > shown:  # never backwards (pieces sent before may be ahead of the next one)
+            shown = current
+            result = progress(current, file_size, *progress_args)
+            if inspect.isawaitable(result):
+                await result
     try:
         fp.seek(0)
+        if done:
+            await report(min(len(done) * PIECE, file_size))  # where a resumed upload starts
         for index in range(total):
             if failure:
                 break
@@ -114,10 +194,7 @@ async def save_big_file(client, fp, file_size: int, file_name: str, progress=Non
             if not data:
                 break
             await queue.put((index, data))
-            if progress:
-                result = progress(min((index + 1) * PIECE, file_size), file_size, *progress_args)
-                if inspect.isawaitable(result):
-                    await result
+            await report(min((index + 1) * PIECE, file_size))
         for _ in workers:
             await queue.put(None)
         await asyncio.gather(*workers)
@@ -132,7 +209,7 @@ async def save_big_file(client, fp, file_size: int, file_name: str, progress=Non
             except Exception:
                 pass
     if failure:
-        raise FastUploadError(f"A piece couldn't be sent: {failure[0]}")
+        raise FastUploadError(f"A piece couldn't be sent: {failure[0]}") from failure[0]
     return raw.types.InputFileBig(id=file_id, parts=total, name=file_name)
 
 
@@ -179,6 +256,8 @@ def install(client, connections: int = 3, per_connection: int = 4) -> None:
             except (asyncio.CancelledError, StopTransmission, ValueError):
                 raise
             except Exception as e:
+                if isinstance(e, OSError) or isinstance(e.__cause__, OSError):
+                    raise  # the network: the caller tries again later, with the pieces sent kept
                 log.warning(f"Fast upload failed ({e}); sending this file the usual way")
                 forget(RESUME.get())
                 fp.seek(0)
