@@ -18,7 +18,7 @@ import os
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Callable, Dict, List, Optional
 
 from telestore_drive.api import ApiError
@@ -97,9 +97,11 @@ class Uploads:
             self._dirty = False
             data = []
             for job in self.jobs.values():
-                d = asdict(job)
-                d["resume"] = {k: {"file_id": v.get("file_id"), "total": v.get("total"), "done": list(v.get("done") or [])}
-                               for k, v in job.resume.items() if v.get("file_id")}
+                # A half-sent part's entry also holds a callback (and asdict would copy it): only its numbers go
+                resume = {k: {"file_id": v.get("file_id"), "total": v.get("total"), "done": list(v.get("done") or [])}
+                          for k, v in list(job.resume.items()) if v.get("file_id")}
+                d = asdict(replace(job, resume={}, done_parts=dict(job.done_parts)))
+                d["resume"] = resume
                 data.append(d)
         tmp = self.store_path + ".tmp"
         try:
@@ -250,16 +252,20 @@ class Uploads:
         self._wake = asyncio.Event()
         last_save = time.monotonic()
         while not self._stopping:
-            if self.telegram_ready:
-                now = time.time()
-                for job in sorted(self.all(), key=lambda j: j.created):
-                    if len(self.tasks) >= self.parallel:
-                        break
-                    if job.status == WAITING and job.retry_at <= now and job.id not in self.tasks:
-                        self.tasks[job.id] = asyncio.create_task(self._run(job))
-            if self._dirty and time.monotonic() - last_save >= 1:
-                await asyncio.to_thread(self.save_now)
-                last_save = time.monotonic()
+            # Nothing may end this loop but stop(): without it no upload would ever start again
+            try:
+                if self.telegram_ready:
+                    now = time.time()
+                    for job in sorted(self.all(), key=lambda j: j.created):
+                        if len(self.tasks) >= self.parallel:
+                            break
+                        if job.status == WAITING and job.retry_at <= now and job.id not in self.tasks:
+                            self.tasks[job.id] = asyncio.create_task(self._run(job))
+                if self._dirty and time.monotonic() - last_save >= 1:
+                    last_save = time.monotonic()
+                    await asyncio.to_thread(self.save_now)
+            except Exception:
+                log.exception("The upload loop")
             self._wake.clear()
             try:
                 await asyncio.wait_for(self._wake.wait(), 1)
