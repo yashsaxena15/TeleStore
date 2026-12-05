@@ -171,6 +171,7 @@ class TelegramAccount:
         while True:
             reader = make_reader()
             token = fast_upload.RESUME.set(resume)
+            wait_token = fast_upload.ON_WAIT.set(on_wait)
             try:
                 msg = await self.client.send_document(chat_id, document=reader, file_name=file_name, caption=caption,
                                                       thumb=thumb, force_document=True, progress=progress,
@@ -200,6 +201,7 @@ class TelegramAccount:
                 await asyncio.sleep(wait)
             finally:
                 fast_upload.RESUME.reset(token)
+                fast_upload.ON_WAIT.reset(wait_token)
                 try:
                     reader.close()
                 except Exception:

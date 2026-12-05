@@ -15,7 +15,7 @@ class FakeSession:
         self.log, self.fail, self.flood_once, self.stopped = log, fail or {}, flood_once, False
         self.busy = 0
 
-    async def invoke(self, rpc):
+    async def invoke(self, rpc, **_kw):
         self.busy += 1
         FakeSession.most = max(getattr(FakeSession, "most", 0), FakeSession.total() + 1)
         FakeSession.running += 1
@@ -254,3 +254,72 @@ def test_forget_starts_a_resumable_upload_over():
     resume = {"file_id": 5, "total": 3, "done": [0, 1]}
     fu.forget(resume)
     assert resume["file_id"] is None and resume["done"] == []
+
+
+def test_the_gate_sends_fewer_after_a_wait_and_more_once_calm():
+    g = fu.Gate(most=12, least=3)
+    g.wait_asked(3)
+    assert g.limit == 8
+    g.wait_asked(3)  # the other pieces in flight hear the same wait: one cut only
+    assert g.limit == 8
+    for _ in range(fu.CALM_PIECES):
+        g.ok()
+    assert g.limit == 9
+    for _ in range(20):
+        g.quiet_at = 0
+        g.wait_asked(1)
+    assert g.limit == 3  # never below the least
+
+
+def test_a_wait_from_telegram_slows_the_account_and_is_shown(monkeypatch):
+    monkeypatch.setattr(fu, "PIECE", 1000)
+    monkeypatch.setattr(fu.asyncio, "sleep", _fast_sleep())
+    client, log, shown, asked = FakeClient(), [], [], []
+    session = FakeSession(log, flood_once=True)
+    real_invoke = session.invoke
+
+    async def invoke(rpc, **kw):
+        asked.append(kw)
+        return await real_invoke(rpc)
+    session.invoke = invoke
+
+    async def go():
+        fu.ON_WAIT.set(shown.append)
+
+        async def make():
+            return session
+        return await fu.save_big_file(client, io.BytesIO(b"w" * 5000), 5000, "f", connections=1, per_connection=2,
+                                      make_session=make)
+    asyncio.run(go())
+    assert sorted(p for p, *_ in log) == [0, 1, 2, 3, 4]
+    assert shown == ["Telegram asks to wait 0 s"]
+    assert client._telestore_gate.limit < fu.ACCOUNT_MOST
+    assert all(kw.get("sleep_threshold") == 0 and kw.get("retries") == 0 for kw in asked)
+
+
+def test_a_network_problem_doesnt_start_the_file_over_the_slow_way(monkeypatch):
+    client = FakeClient()
+    fu.install(client)
+
+    async def offline(*a, **k):
+        raise fu.FastUploadError("A piece couldn't be sent") from ConnectionError("no network")
+    monkeypatch.setattr(fu, "save_big_file", offline)
+    resume = {"file_id": 5, "total": 3, "done": [0, 1]}
+
+    async def go():
+        fu.RESUME.set(resume)
+        await client.save_file(io.BytesIO(b"b" * (fu.BIG + 1)))
+    with pytest.raises(fu.FastUploadError):
+        asyncio.run(go())
+    assert client.original_calls == [] and resume["done"] == [0, 1]  # the pieces sent are kept
+
+
+def test_a_resumed_upload_reports_where_it_starts_and_never_goes_back(monkeypatch):
+    monkeypatch.setattr(fu, "PIECE", 100)
+    seen = []
+
+    async def progress(cur, tot):
+        seen.append(cur)
+    resume = {"file_id": 777, "total": 10, "done": [0, 1, 2, 3, 5, 6]}
+    _run(b"r" * 1000, [FakeSession([])], connections=1, per_connection=1, progress=progress, resume=resume)
+    assert seen[0] == 600 and seen == sorted(seen) and seen[-1] == 1000

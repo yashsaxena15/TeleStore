@@ -4,12 +4,17 @@ The server only says which messages of your storage channel hold a file (/direct
 come from Telegram with your own account, in 1 MB blocks that are kept in the BlockCache. A file read
 from start to end (a copy, a video playing) is fetched several blocks ahead, so it streams at the
 line's speed; a jump (seeking in a video) fetches only what's needed there.
+
+While a file is read in order, the blocks after the current position are fetched in the background
+before they're asked for (read-ahead), so bytes keep coming from Telegram while File Explorer takes
+the ones already here: a copy runs smoothly instead of stopping every 16 MB to wait for the next ones.
 """
 
 import logging
 import threading
 import time
-from typing import Dict, Optional
+from concurrent.futures import Future
+from typing import Dict, Optional, Tuple
 
 from telestore_drive.blockcache import BLOCK, BlockCache
 
@@ -17,6 +22,7 @@ log = logging.getLogger("telestore.reader")
 LOCATE_SECONDS = 600
 AHEAD_SEQUENTIAL = 16  # blocks fetched at once while a file is read in order
 AHEAD_RANDOM = 2
+KEEP_AHEAD = 8  # read-ahead starts when fewer blocks than this are here after the current position
 READ_TIMEOUT = 180
 
 
@@ -32,6 +38,8 @@ class RemoteReader:
         self.next_offset: Dict[str, int] = {}  # where the last read of each file ended
         self.activity: Dict[str, dict] = {}  # file id -> {name, bytes, started, at}: what's coming from Telegram
         self.guard = threading.Lock()
+        # (file id, part) -> (first block, last block, its fetch): the read-ahead running for each file
+        self.ahead: Dict[Tuple[str, int], Tuple[int, int, Future]] = {}
 
     def place(self, file_id: str) -> dict:
         known = self.places.get(file_id)
@@ -67,7 +75,61 @@ class RemoteReader:
                 b_hi = hi - block * BLOCK + 1 if block == hi // BLOCK else len(data)
                 out += data[b_lo:b_hi]
         self.next_offset[file_id] = offset + len(out)
+        if sequential and out:
+            self._read_ahead(file_id, name, place, offset + len(out))
         return bytes(out)
+
+    def _read_ahead(self, file_id: str, name: str, place: dict, position: int) -> None:
+        """Starts fetching the next blocks after [position] in the background when few are here."""
+        for index, part in enumerate(place.get("parts") or []):
+            p_start, p_size = int(part["start"]), int(part["size"])
+            if not p_start <= position < p_start + p_size:
+                continue
+            first = (position - p_start) // BLOCK
+            last_block = (p_size - 1) // BLOCK
+            missing = next((b for b in range(first, min(last_block, first + KEEP_AHEAD - 1) + 1)
+                            if not self.cache.has(file_id, index, b)), None)
+            if missing is None:
+                return
+            key = (file_id, index)
+            with self.guard:
+                running = self.ahead.get(key)
+                if running and not running[2].done():
+                    return
+                last = min(last_block, missing + AHEAD_SEQUENTIAL - 1)
+                for b in range(missing + 1, last + 1):  # stop before a block that's here already
+                    if self.cache.has(file_id, index, b):
+                        last = b - 1
+                        break
+                future = self.bg.submit(self._fetch_ahead(file_id, name, part, index, missing, last))
+                self.ahead[key] = (missing, last, future)
+            future.add_done_callback(lambda f: f.exception())  # its failure only means no read-ahead this time
+            return
+
+    async def _fetch_ahead(self, file_id: str, name: str, part: dict, index: int, first: int, last: int) -> None:
+        p_size = int(part["size"])
+        start, stop = first * BLOCK, min(p_size, (last + 1) * BLOCK) - 1
+        self._note(file_id, name, 0)
+        try:
+            data = await self.account.read(int(part["chat_id"]), int(part["message_id"]), start, stop)
+        except Exception as e:
+            log.info(f"Reading ahead in {name} failed ({type(e).__name__}: {e})")
+            return
+        self._note(file_id, name, len(data))
+        for b in range(first, last + 1):
+            piece = data[(b - first) * BLOCK:(b - first + 1) * BLOCK]
+            if piece:
+                self.cache.put(file_id, index, b, piece)
+
+    def _wait_ahead(self, file_id: str, index: int, block: int) -> None:
+        """When the read-ahead is already fetching [block], waits for it instead of asking twice."""
+        with self.guard:
+            running = self.ahead.get((file_id, index))
+        if running and running[0] <= block <= running[1] and not running[2].done():
+            try:
+                running[2].result(READ_TIMEOUT)
+            except Exception:
+                pass  # fetched below instead
 
     def _fetch(self, file_id: str, name: str, part: dict, index: int, block: int, wanted_last: int,
                sequential: bool) -> bytes:
@@ -77,14 +139,22 @@ class RemoteReader:
             data = self.cache.get(file_id, index, block)
             if data is not None:
                 return data
+            self._wait_ahead(file_id, index, block)
+            data = self.cache.get(file_id, index, block)
+            if data is not None:
+                return data
             p_size = int(part["size"])
             last_block = (p_size - 1) // BLOCK
             ahead = AHEAD_SEQUENTIAL if sequential else AHEAD_RANDOM
             last = min(last_block, max(wanted_last, block + ahead - 1))
             for b in range(block + 1, last + 1):  # stop before a block that's here already
-                if self.cache.get(file_id, index, b) is not None:
+                if self.cache.has(file_id, index, b):
                     last = b - 1
                     break
+            with self.guard:
+                running = self.ahead.get((file_id, index))
+            if running and not running[2].done() and block < running[0] <= last:
+                last = running[0] - 1  # the read-ahead is fetching from there
             start, stop = block * BLOCK, min(p_size, (last + 1) * BLOCK) - 1
             self._note(file_id, name, 0)
             try:
