@@ -1,0 +1,6 @@
+# TeleStore Drive for Windows (python -m telestore_drive)
+PySide6==6.8.1
+pyrofork==2.3.68  # the same Telegram library as the server and the workers
+TgCrypto-pyrofork==1.2.8  # fast Telegram encryption
+requests==2.32.3
+mfusepy==3.2.0  # the drive, through WinFsp's FUSE layer

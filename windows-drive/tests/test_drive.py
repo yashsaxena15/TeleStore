@@ -1,0 +1,337 @@
+"""The drive's behaviour, called the way File Explorer's requests arrive (without mounting)."""
+
+import errno
+import os
+import time
+
+import pytest
+from fakes import CHAT, FakeServer, FakeTelegram
+
+from telestore_drive.background import Background
+from telestore_drive.blockcache import BLOCK, BlockCache
+from telestore_drive.fs import DriveFS, is_temporary
+from telestore_drive.reader import RemoteReader
+from telestore_drive.tree import Tree
+from telestore_drive.uploads import DONE, Uploads
+
+
+class Drive:
+    def __init__(self, tmp, start=True, part_size=3 * 1024 * 1024):
+        self.tmp = tmp
+        self.tg = FakeTelegram()
+        self.server = FakeServer(self.tg, part_size)
+        self.bg = Background()
+        self.cache = BlockCache(str(tmp / "blocks"), 64 * BLOCK)
+        self.build(start)
+
+    def build(self, start=True):
+        self.tree = Tree(self.server, fresh=60)
+        self.reader = RemoteReader(self.server, self.tg, self.bg, self.cache)
+        self.uploads = Uploads(self.server, self.tg, self.bg, str(self.tmp / "uploads.json"), parallel=2)
+        self.fs = DriveFS(self.server, self.tree, self.reader, self.uploads, str(self.tmp / "staging"))
+        self.uploads.on_done = self.fs.uploaded
+        self.fs.restore_pending()
+        if start:
+            self.uploads.start()
+            self.uploads.set_telegram_ready(True)
+
+    def write_file(self, path, data, flags=os.O_WRONLY | os.O_CREAT):
+        fh = self.fs.create(path, 0o644, flags)
+        self.fs.write(path, data, 0, fh)
+        self.fs.release(path, fh)
+
+    def read_file(self, path):
+        fh = self.fs.open(path, os.O_RDONLY)
+        out = b""
+        while True:
+            piece = self.fs.read(path, 65536, len(out), fh)
+            if not piece:
+                break
+            out += piece
+        self.fs.release(path, fh)
+        return out
+
+    def settle(self, timeout=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not self.uploads.pending() and not self.uploads.tasks:
+                time.sleep(0.1)  # the drive's own update after an upload runs on a worker thread
+                return
+            time.sleep(0.05)
+        raise AssertionError(f"uploads didn't finish: {[(j.name, j.status, j.error) for j in self.uploads.all()]}")
+
+    def close(self):
+        self.uploads.stop(5)
+        self.bg.stop()
+
+
+@pytest.fixture
+def drive(tmp_path):
+    d = Drive(tmp_path)
+    yield d
+    d.close()
+
+
+def test_the_top_holds_home_starred_and_trash(drive):
+    assert drive.fs.readdir("/")[2:] == ["Home", "Starred", "Trash"]
+    assert drive.fs.getattr("/Home")["st_mode"] & 0o040000
+
+
+def test_folders_list_what_the_server_has_and_names_ignore_case(drive):
+    drive.server.add_folder("/Home", "Movies")
+    drive.server.add_file("/Home/Movies", "a.txt", b"hello")
+    assert drive.fs.readdir("/Home") == [".", "..", "Movies"]
+    assert drive.fs.readdir("/home/MOVIES") == [".", "..", "a.txt"]
+    assert drive.fs.getattr("/Home/movies/A.TXT")["st_size"] == 5
+    with pytest.raises(OSError) as e:
+        drive.fs.getattr("/Home/nothing.txt")
+    assert e.value.errno == errno.ENOENT
+
+
+def test_a_file_is_read_straight_from_telegram_across_its_parts_and_kept(drive):
+    data = os.urandom(7 * 1024 * 1024 + 123)  # three parts of 3 MB
+    drive.server.add_file("/Home", "video.mp4", data)
+    assert drive.read_file("/Home/video.mp4") == data
+    trips = drive.tg.reads
+    assert trips <= 4  # read ahead: a few trips, not one per 64 KB
+    assert drive.read_file("/Home/video.mp4") == data
+    assert drive.tg.reads == trips  # the second time it all comes from the cache
+
+
+def test_seeking_reads_only_near_where_it_jumped(drive):
+    data = os.urandom(3 * 1024 * 1024)
+    drive.server.add_file("/Home", "big.bin", data, part_size=50 * 1024 * 1024)
+    fh = drive.fs.open("/Home/big.bin", os.O_RDONLY)
+    assert drive.fs.read("/Home/big.bin", 1000, 2 * BLOCK + 5, fh) == data[2 * BLOCK + 5:2 * BLOCK + 1005]
+    assert drive.tg.read_bytes <= BLOCK  # just the block it needed (the file's last)
+    drive.fs.release("/Home/big.bin", fh)
+
+
+def test_a_telegram_problem_is_an_io_error(drive):
+    drive.server.add_file("/Home", "a.bin", b"x" * 10)
+    drive.tg.fail_reads = True
+    fh = drive.fs.open("/Home/a.bin", os.O_RDONLY)
+    with pytest.raises(OSError) as e:
+        drive.fs.read("/Home/a.bin", 10, 0, fh)
+    assert e.value.errno == errno.EIO
+
+
+def test_a_new_file_shows_at_once_then_uploads_straight_to_telegram(drive):
+    drive.server.add_folder("/Home", "Docs")
+    drive.uploads.set_telegram_ready(False)
+    data = os.urandom(5 * 1024 * 1024)
+    drive.write_file("/Home/Docs/report.pdf", data)
+    assert "report.pdf" in drive.fs.readdir("/Home/Docs")
+    assert drive.fs.getattr("/Home/Docs/report.pdf")["st_size"] == len(data)
+    assert drive.read_file("/Home/Docs/report.pdf") == data  # from this PC meanwhile
+    drive.uploads.set_telegram_ready(True)
+    drive.settle()
+    doc = drive.server.at("/Home/Docs/report.pdf")
+    assert drive.server.content(doc) == data
+    assert os.listdir(drive.tmp / "staging") == []  # the copy on this PC is gone
+    assert drive.read_file("/Home/Docs/report.pdf") == data  # and it reads from Telegram now
+
+
+@pytest.mark.parametrize("name", ["__init__.py", "backup--2024--final.zip", "a**b**.txt", "[HD](2019).mkv", "Tom &amp; Jerry.txt"])
+def test_names_telegram_would_read_as_formatting_are_saved(drive, name):
+    drive.write_file(f"/Home/{name}", b"print(1)\n")
+    drive.settle()
+    assert drive.server.at(f"/Home/{name}") is not None
+
+
+def test_apps_temporary_files_stay_on_this_pc(drive):
+    assert is_temporary("~$report.docx") and is_temporary("~WRL0001.tmp") and is_temporary("Thumbs.db")
+    assert not is_temporary("report.docx")
+    drive.write_file("/Home/~$report.docx", b"lock")
+    drive.settle()
+    assert "~$report.docx" in drive.fs.readdir("/Home")
+    assert drive.server.at("/Home/~$report.docx") is None
+
+
+def test_saving_over_a_file_uploads_the_new_version_and_trashes_the_old(drive):
+    old = drive.server.add_file("/Home", "notes.txt", b"old text")
+    drive.fs.readdir("/Home")
+    drive.write_file("/Home/notes.txt", b"new text!", flags=os.O_WRONLY | os.O_TRUNC)
+    drive.settle()
+    time.sleep(0.3)
+    new = drive.server.at("/Home/notes.txt")
+    assert drive.server.content(new) == b"new text!"
+    assert drive.server.docs[old["id"]]["trashed"]
+
+
+def test_changing_part_of_a_file_keeps_the_rest(drive):
+    drive.server.add_file("/Home", "data.bin", b"0123456789")
+    fh = drive.fs.open("/Home/data.bin", os.O_RDWR)
+    drive.fs.write("/Home/data.bin", b"ab", 3, fh)
+    drive.fs.release("/Home/data.bin", fh)
+    drive.settle()
+    assert drive.server.content(drive.server.at("/Home/data.bin")) == b"012ab56789"
+
+
+def test_office_style_save_through_temporary_files(drive):
+    drive.server.add_file("/Home", "doc.docx", b"v1")
+    drive.fs.readdir("/Home")
+    drive.write_file("/Home/~WRD0001.tmp", b"v2 contents")  # the new version, as a temporary file
+    drive.fs.rename("/Home/doc.docx", "/Home/~WRL0002.tmp")  # the old one moved aside
+    drive.fs.rename("/Home/~WRD0001.tmp", "/Home/doc.docx")  # the new one takes the name
+    drive.fs.unlink("/Home/~WRL0002.tmp")  # the old one deleted (to Trash)
+    drive.settle()
+    assert drive.server.content(drive.server.at("/Home/doc.docx")) == b"v2 contents"
+    assert drive.server.at("/Home/~WRD0001.tmp") is None
+
+
+def test_delete_in_home_goes_to_trash_and_delete_in_trash_is_forever(drive):
+    doc = drive.server.add_file("/Home", "a.txt", b"a")
+    drive.fs.unlink("/Home/a.txt")
+    assert drive.server.docs[doc["id"]]["trashed"]
+    assert "a.txt" not in drive.fs.readdir("/Home")
+    assert "a.txt" in drive.fs.readdir("/Trash")
+    drive.fs.unlink("/Trash/a.txt")
+    assert doc["id"] not in drive.server.docs
+
+
+def test_delete_in_starred_unstars(drive):
+    doc = drive.server.add_file("/Home", "fav.jpg", b"img")
+    doc["starred"] = True
+    assert "fav.jpg" in drive.fs.readdir("/Starred")
+    drive.fs.unlink("/Starred/fav.jpg")
+    assert not doc["starred"] and not doc["trashed"]
+    assert "fav.jpg" in drive.fs.readdir("/Home")
+
+
+def test_starred_shows_same_names_apart_and_opens_folders(drive):
+    drive.server.add_folder("/Home", "A")
+    drive.server.add_folder("/Home", "B")
+    for folder in ("A", "B"):
+        drive.server.add_file(f"/Home/{folder}", "x.txt", folder.encode())["starred"] = True
+    album = drive.server.add_folder("/Home", "Album")
+    album["starred"] = True
+    drive.server.add_file("/Home/Album", "p.jpg", b"jpg")
+    assert sorted(drive.fs.readdir("/Starred")[2:]) == ["Album", "x (2).txt", "x.txt"]
+    assert drive.fs.readdir("/Starred/Album")[2:] == ["p.jpg"]
+    assert drive.read_file("/Starred/Album/p.jpg") == b"jpg"
+
+
+def test_drag_to_starred_stars_and_back_from_trash_restores(drive):
+    drive.server.add_folder("/Home", "Keep")
+    doc = drive.server.add_file("/Home", "a.txt", b"a")
+    drive.fs.rename("/Home/a.txt", "/Starred/a.txt")
+    assert doc["starred"] and doc["file_path"] == "/Home"
+    drive.fs.rename("/Home/a.txt", "/Trash/a.txt")
+    assert doc["trashed"]
+    drive.fs.rename("/Trash/a.txt", "/Home/Keep/a.txt")
+    assert not doc["trashed"] and doc["file_path"] == "/Home/Keep"
+    assert drive.fs.readdir("/Home/Keep")[2:] == ["a.txt"]
+
+
+def test_rename_and_move_files_and_folders(drive):
+    folder = drive.server.add_folder("/Home", "Old")
+    drive.server.add_folder("/Home", "Dest")
+    inner = drive.server.add_file("/Home/Old", "in.txt", b"i")
+    drive.fs.readdir("/Home/Old")
+    drive.fs.rename("/Home/Old", "/Home/Dest/New")
+    assert folder["file_path"] == "/Home/Dest" and folder["file_name"] == "New"
+    assert inner["file_path"] == "/Home/Dest/New"
+    assert drive.fs.readdir("/Home/Dest/New")[2:] == ["in.txt"]
+    with pytest.raises(OSError):
+        drive.fs.getattr("/Home/Old")
+
+
+def test_replacing_a_file_by_rename_trashes_the_one_that_was_there(drive):
+    a = drive.server.add_file("/Home", "a.txt", b"a")
+    b = drive.server.add_file("/Home", "b.txt", b"b")
+    drive.fs.rename("/Home/a.txt", "/Home/b.txt")
+    assert b["trashed"] and a["file_name"] == "b.txt"
+
+
+def test_new_folders_and_removing_them(drive):
+    drive.fs.mkdir("/Home/New folder", 0o755)
+    drive.fs.rename("/Home/New folder", "/Home/Trips")
+    assert drive.fs.readdir("/Home")[2:] == ["Trips"]
+    drive.fs.rmdir("/Home/Trips")
+    assert drive.fs.readdir("/Home")[2:] == []
+    with pytest.raises(OSError) as e:
+        drive.fs.mkdir("/Starred/x", 0o755)
+    assert e.value.errno == errno.EACCES
+
+
+def test_trash_and_starred_hold_no_new_files(drive):
+    for path in ("/Trash/x.txt", "/Starred/x.txt", "/x.txt"):
+        with pytest.raises(OSError) as e:
+            drive.fs.create(path, 0o644)
+        assert e.value.errno == errno.EACCES
+
+
+def test_renaming_a_file_still_uploading_uploads_it_under_the_new_name(drive):
+    drive.uploads.set_telegram_ready(False)
+    drive.write_file("/Home/draft.txt", b"text")
+    drive.fs.rename("/Home/draft.txt", "/Home/final.txt")
+    drive.uploads.set_telegram_ready(True)
+    drive.settle()
+    assert drive.server.at("/Home/final.txt") and drive.server.at("/Home/draft.txt") is None
+
+
+def test_deleting_a_file_still_uploading_stops_it(drive):
+    drive.uploads.set_telegram_ready(False)
+    drive.write_file("/Home/oops.txt", b"text")
+    drive.fs.unlink("/Home/oops.txt")
+    drive.uploads.set_telegram_ready(True)
+    time.sleep(0.5)
+    assert drive.uploads.all() == [] and drive.server.at("/Home/oops.txt") is None
+    assert "oops.txt" not in drive.fs.readdir("/Home")
+
+
+def test_uploads_carry_on_after_a_restart(tmp_path):
+    d = Drive(tmp_path)
+    d.uploads.set_telegram_ready(False)
+    d.write_file("/Home/later.txt", b"later")
+    d.uploads.stop()
+    d.bg.stop()
+    d.bg = Background()
+    d.build(start=False)
+    assert "later.txt" in d.fs.readdir("/Home")  # shown again before it's uploaded
+    d.uploads.start()
+    d.uploads.set_telegram_ready(True)
+    d.settle()
+    assert d.server.content(d.server.at("/Home/later.txt")) == b"later"
+    d.close()
+
+
+def test_a_failed_upload_waits_then_tries_again(drive, monkeypatch):
+    from telestore_drive import uploads as up
+    monkeypatch.setattr(up, "BACKOFF", (0.2, 0.2, 0.2))
+    drive.fs.readdir("/Home")  # (File Explorer has the folder open)
+    drive.server.offline = True
+    drive.write_file("/Home/x.txt", b"x")
+    time.sleep(0.6)
+    job = drive.uploads.all()[0]
+    assert job.status == "waiting" and "trying again" in job.error
+    drive.server.offline = False
+    drive.settle()
+    assert job.status == DONE
+
+
+def test_the_server_down_keeps_the_last_list(drive):
+    drive.server.add_file("/Home", "a.txt", b"a")
+    drive.tree.fresh = 0
+    assert drive.fs.readdir("/Home")[2:] == ["a.txt"]
+    drive.server.offline = True
+    assert drive.fs.readdir("/Home")[2:] == ["a.txt"]
+
+
+def test_free_space_is_shown(drive):
+    drive.server.add_file("/Home", "a.bin", b"x" * 5000)
+    st = drive.fs.statfs("/")
+    assert st["f_blocks"] * st["f_bsize"] >= 10 * 1024 ** 4
+    assert st["f_bfree"] < st["f_blocks"]
+
+
+def test_the_piece_cache_drops_the_oldest_when_full(tmp_path):
+    cache = BlockCache(str(tmp_path / "c"), 8 * BLOCK)
+    for i in range(12):
+        cache.put("f", 0, i, b"x" * BLOCK)
+    assert cache.total <= 8 * BLOCK
+    assert cache.get("f", 0, 0) is None and cache.get("f", 0, 11) is not None
+    again = BlockCache(str(tmp_path / "c"), 8 * BLOCK)  # what's on disk is known after a restart
+    assert again.total == cache.total
+    assert CHAT  # (the fake channel id is shared with the server)
