@@ -24,6 +24,24 @@ from telestore_drive.uploads import Uploads
 log = logging.getLogger("telestore.service")
 GB = 1024 ** 3
 RECONNECT_SECONDS = 30
+LOW_SPACE = 2 * GB  # warn when the cache folder's drive has less free
+
+
+def choose_cache_folder(wanted: str) -> tuple:
+    """(the folder to use, a problem to show or ""): the chosen folder, or the default when it can't be
+    used now (a USB drive that isn't plugged in)."""
+    if wanted:
+        try:
+            os.makedirs(wanted, exist_ok=True)
+            probe = os.path.join(wanted, ".telestore-write-test")
+            with open(probe, "wb") as f:
+                f.write(b"ok")
+            os.remove(probe)
+            return wanted, ""
+        except OSError as e:
+            return paths.cache_dir(), (f"The cache folder {wanted} can't be used ({e.strerror or e}); "
+                                       "using the default folder on this PC for now.")
+    return paths.cache_dir(), ""
 
 
 class DriveService:
@@ -31,14 +49,15 @@ class DriveService:
         self.api, self.settings = api, settings
         self.bg = Background()
         self.account = tg.TelegramAccount(api_id, api_hash)
-        cache = paths.cache_dir()
+        cache, self.cache_problem = choose_cache_folder(settings.cache_folder)
+        self.cache_folder = cache
+        self.staging = os.path.join(cache, "staging")
         self.cache = BlockCache(os.path.join(cache, "blocks"), settings.cache_gb * GB)
         self.tree = Tree(api)
         self.reader = RemoteReader(api, self.account, self.bg, self.cache)
         self.uploads = Uploads(api, self.account, self.bg, paths.path("uploads.json"), settings.parallel,
                                settings.speed_limit_kb, on_failed=self._failed)
-        self.fs = DriveFS(api, self.tree, self.reader, self.uploads, os.path.join(cache, "staging"),
-                          on_problem=self._problem)
+        self.fs = DriveFS(api, self.tree, self.reader, self.uploads, self.staging, on_problem=self._problem)
         self.uploads.on_done = self.fs.uploaded
         self.mount: Optional[Mount] = None
         self.letter = ""
@@ -49,6 +68,9 @@ class DriveService:
 
     # ── Start and stop ──
     def start(self) -> None:
+        if self.cache_problem:
+            self._problem(self.cache_problem)
+        self._move_cache()
         self.fs.restore_pending()
         self.uploads.start()
         self.connect_telegram()
@@ -128,6 +150,41 @@ class DriveService:
         tg.forget_session()
         self.telegram = "signed out"
 
+    def _move_cache(self) -> None:
+        """After the cache folder changed: files waiting to upload move to the new one (none is lost);
+        pieces of opened files are only a speed-up, so the old ones are deleted, not copied."""
+        old = self.settings.cache_folder_used
+        if self.cache_problem:
+            return  # the chosen folder is away for now: keep the record of it
+        if old and os.path.normcase(os.path.abspath(old)) != os.path.normcase(os.path.abspath(self.cache_folder)):
+            old_staging = os.path.normcase(os.path.abspath(os.path.join(old, "staging")))
+            moved = 0
+            for job in self.uploads.all():
+                if os.path.normcase(os.path.abspath(job.local)).startswith(old_staging + os.sep) and os.path.isfile(job.local):
+                    target = os.path.join(self.staging, os.path.basename(job.local))
+                    try:
+                        shutil.move(job.local, target)
+                        job.local = target
+                        moved += 1
+                    except OSError as e:
+                        log.warning(f"Couldn't move {job.name} to the new cache folder: {e}")
+            self.uploads.save_now()
+            for sub in ("blocks", "staging"):
+                shutil.rmtree(os.path.join(old, sub), ignore_errors=True)
+            log.info(f"Cache folder moved from {old} to {self.cache_folder} ({moved} waiting uploads moved)")
+        if self.settings.cache_folder_used != self.cache_folder:
+            self.settings.cache_folder_used = self.cache_folder
+            self.settings.save()
+
+    def free_space(self) -> int:
+        try:
+            return shutil.disk_usage(self.cache_folder).free
+        except OSError:
+            return 0
+
+    def waiting_bytes(self) -> int:
+        return sum(j.size - min(j.sent, j.size) for j in self.uploads.pending())
+
     # ── For the tray ──
     def _problem(self, text: str) -> None:
         self.problems.append((time.time(), text))
@@ -144,7 +201,7 @@ class DriveService:
             self.uploads.cancel(job.id)
         self.uploads.save_now()
         self.cache.clear()
-        shutil.rmtree(os.path.join(paths.cache_dir(), "staging"), ignore_errors=True)
+        shutil.rmtree(self.staging, ignore_errors=True)
         for name in ("uploads.json",):
             try:
                 os.remove(paths.path(name))

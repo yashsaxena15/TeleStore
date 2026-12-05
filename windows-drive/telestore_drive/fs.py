@@ -34,6 +34,7 @@ log = logging.getLogger("telestore.fs")
 TEMPORARY_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
 TEMPORARY_ENDINGS = (".tmp", ".temp", ".crdownload", ".partial", ".swp", "~")
 TB = 1024 ** 4
+GROUP_SECONDS = 120  # files copied within this long of each other into the same folder upload as one group
 STORAGE_SECONDS = 60
 ACCMODE = getattr(os, "O_ACCMODE", 3)  # (Windows' os has no O_ACCMODE; WinFsp sends 0, 1 or 2)
 
@@ -95,6 +96,7 @@ class DriveFS:
         self.changes = threading.Lock()  # one change on the server at a time
         self.by_job: Dict[str, Node] = {}
         self.started = time.time()
+        self.groups: Dict[str, dict] = {}  # recent groups: {id, name, root, last}; see _group
         self._storage = (0.0, None)
         self.uid = os.getuid() if hasattr(os, "getuid") else 0
         self.gid = os.getgid() if hasattr(os, "getgid") else 0
@@ -342,7 +344,8 @@ class DriveFS:
         if node.local_only or not node.local or node.size == 0:
             return  # temporary and empty files stay on this PC (Telegram can't hold empty ones)
         self._stop_upload(node)
-        job = self.uploads.add(node.local, node.parent_real, node.name, node.size, replaces=node.replaces)
+        job = self.uploads.add(node.local, node.parent_real, node.name, node.size, replaces=node.replaces,
+                               group=self._group(node.parent_real))
         node.job = job.id
         self.by_job[job.id] = node
 
@@ -399,6 +402,7 @@ class DriveFS:
                 raise _err(errno.EEXIST)
             self.api.create_folder(name, parent.real)
             self.tree.invalidate(parent.real)
+            self._folder_made(real_path(parent.real, name), name)
         return 0
 
     @fs_errors
@@ -524,11 +528,55 @@ class DriveFS:
             self.api.move(src.id, dest.real)
         if src.real.rsplit("/", 1)[-1] != name:
             self.api.rename(src.id, name)
+        if src.is_dir:  # File Explorer's "New folder", then its name: the group follows it
+            self._folder_renamed(src.real, real_path(dest.real, name), name)
         with self.lock:
             self.tree.drop(src, "starred" if src.area == "starred" else None)
             if src.is_dir:
                 self.tree.invalidate_under(src.real)
             self.tree.invalidate(old_parent, dest.real, "starred")
+
+    # ── Groups: what Transfers shows as one upload ──
+    def _folder_made(self, real: str, name: str) -> None:
+        """A new folder starts a group, unless it's inside a folder being copied in right now."""
+        if self._active_folder_group(real):
+            return
+        gid = uuid.uuid4().hex
+        self.groups[gid] = {"id": gid, "name": name, "root": real, "last": time.monotonic()}
+
+    def _folder_renamed(self, old: str, new: str, name: str) -> None:
+        for g in self.groups.values():
+            if g["root"] and g["root"].casefold() == old.casefold():
+                g["root"], g["name"] = new, name
+
+    def _active_folder_group(self, folder: str) -> Optional[dict]:
+        now, low = time.monotonic(), folder.casefold()
+        for g in self.groups.values():
+            root = g["root"].casefold()
+            if g["root"] and now - g["last"] < GROUP_SECONDS and (low == root or low.startswith(root + "/")):
+                g["last"] = now
+                return g
+        return None
+
+    def _group(self, folder: str) -> tuple:
+        """(id, name, root) for a file going up to [folder]: the folder being copied in that holds it,
+        else the files copied into this folder in the last couple of minutes (root "")."""
+        g = self._active_folder_group(folder)
+        if g is None:
+            key = "files:" + folder.casefold()
+            g = self.groups.get(key)
+            if g is None or time.monotonic() - g["last"] >= GROUP_SECONDS:
+                g = self.groups[key] = {"id": uuid.uuid4().hex, "name": folder.rsplit("/", 1)[-1] or "Home",
+                                        "root": "", "last": 0.0}
+            g["last"] = time.monotonic()
+        for key in [k for k, v in self.groups.items() if time.monotonic() - v["last"] > 24 * 3600]:
+            del self.groups[key]
+        return g["id"], g["name"], g["root"]
+
+    def cancel_jobs(self, job_ids) -> None:
+        """Transfers' Cancel: these uploads stop and their files leave the drive."""
+        for job_id in list(job_ids):
+            self.discard_upload(job_id)
 
     # ── Accepted and ignored (TeleStore keeps no permissions or times of its own) ──
     def chmod(self, path: str, mode: int) -> int:

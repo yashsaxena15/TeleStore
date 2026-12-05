@@ -17,10 +17,11 @@ from telestore_drive import APP_NAME, __version__, autostart, paths, secure_stor
 from telestore_drive import telegram as tg
 from telestore_drive.api import ApiError, TeleStoreApi
 from telestore_drive.mount import WINFSP_URL, winfsp_installed
-from telestore_drive.service import DriveService
+from telestore_drive.service import LOW_SPACE, DriveService
+from telestore_drive.uploads import group_stats
 from telestore_drive.settings import Settings
 from telestore_drive.ui import dialogs
-from telestore_drive.ui.panel import Panel, relaunch
+from telestore_drive.ui.panel import Panel, TransfersTab, relaunch, size_text
 from telestore_drive.ui.runner import Runner
 
 AUTH_FILE = "telestore.auth"
@@ -85,6 +86,8 @@ class App:
         self._shown_problem = 0.0
         self._seen_notifications = None
         self._quitting = False
+        self._group_states = {}  # group id -> its state at the last tick (to notice one finishing)
+        self._space_warned = 0.0
 
     # ── One copy ──
     def single(self) -> bool:
@@ -188,6 +191,9 @@ class App:
         self.panel.quit_button.clicked.connect(self.quit)
         self.panel.settings_tab.changed.connect(self._setting)
         self._tray()
+        # Windows shutting down or signing out: save where every upload is, so it carries on after
+        self.qt.commitDataRequest.connect(lambda *_: self.service.uploads.save_now())
+        self.qt.aboutToQuit.connect(self.service.uploads.save_now)
         if not self.background:
             self.show_panel()
             self.panel.open_drive()
@@ -214,6 +220,9 @@ class App:
         menu.addAction("Show TeleStore Drive", self.show_panel)
         menu.addAction("Open the website", lambda: __import__("webbrowser").open(self.settings.server))
         menu.addSeparator()
+        menu.addAction("Pause all uploads", self.service.uploads.pause_all)
+        menu.addAction("Resume all uploads", self.service.uploads.resume_all)
+        menu.addSeparator()
         menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda reason: self.show_panel() if reason in (
@@ -239,8 +248,34 @@ class App:
             if when > self._shown_problem:
                 self._shown_problem = time.time()
                 self.message(text)
-        active = len([j for j in s.uploads.all() if j.status != "done"])
-        self.tray.setToolTip(f"{APP_NAME}\n" + (f"{active} uploading" if active else "Up to date"))
+        groups = group_stats(s.uploads.all())
+        self.tray.setToolTip(f"{APP_NAME}\n" + TransfersTab.summary_text(groups))
+        self._finished(groups)
+        self._space()
+
+    def _finished(self, groups) -> None:
+        """A tray message when a folder (or a batch of files) has finished uploading."""
+        for g in groups:
+            before = self._group_states.get(g["id"])
+            if before and before != "done" and g["state"] == "done":
+                what = g["name"] if g["single"] or g["folder"] else f"{g['files']} files to {g['name']}"
+                more = "" if g["single"] else f" ({g['files']} files, {size_text(g['size'])})"
+                self.message(f"{what}{more} is uploaded.", "Upload finished")
+            elif before and before != "failed" and g["state"] == "failed":
+                self.message(f"{g['failed']} file(s) of {g['name']} couldn't be uploaded. Open Transfers to retry.",
+                             "Upload failed")
+        self._group_states = {g["id"]: g["state"] for g in groups}
+
+    def _space(self) -> None:
+        """Warns (every 10 minutes at most) when the cache folder's drive is nearly full while files wait."""
+        s = self.service
+        waiting = s.waiting_bytes()
+        free = s.free_space()
+        if waiting and free and free < LOW_SPACE and time.time() - self._space_warned > 600:
+            self._space_warned = time.time()
+            self.message(f"Only {size_text(free)} is free where TeleStore Drive keeps files waiting to upload "
+                         f"({s.cache_folder}). Free some space or choose another cache folder in Settings.",
+                         "Low disk space")
 
     def _poll_notifications(self) -> None:
         def shown(body):
@@ -270,7 +305,8 @@ class App:
                 self.service.connect_telegram()
             self.panel.settings_tab.refresh()
         elif what == "restart":
-            if dialogs.confirm(self.panel, "Drive letter", "Restart TeleStore Drive now to use the new drive letter?"):
+            if dialogs.confirm(self.panel, "Restart", "Restart TeleStore Drive now to use the new setting? "
+                               "Uploads carry on after it starts again."):
                 self.quit(restart=True)
         elif what == "signout":
             if dialogs.confirm(self.panel, "Sign out", "Sign out of TeleStore Drive? The drive is removed from this PC, "

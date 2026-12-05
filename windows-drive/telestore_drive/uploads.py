@@ -3,8 +3,12 @@
 File Explorer finishes a copy as soon as the file is on this PC (in the drive's cache folder); then
 each file goes up like on the website: the server says where it goes (/direct/prepare), its parts go
 to Telegram with your own account, and the server records it (/direct/complete). The list is kept on
-disk, so uploads carry on after a restart (parts already sent aren't sent again). A failed upload is
+disk, so uploads carry on after a restart or a shutdown: parts already sent aren't sent again, and a
+part that was half sent continues with the pieces Telegram doesn't have yet. A failed upload is
 tried again a few times, waiting longer each time.
+
+Files copied in together (a folder, or several files at once) share a group, which Transfers shows
+as one row with its own progress, Pause and Cancel.
 """
 
 import asyncio
@@ -23,7 +27,7 @@ from telestore_drive.ratelimit import RateLimit
 from telestore_drive.telegram import TelegramError
 
 log = logging.getLogger("telestore.uploads")
-WAITING, UPLOADING, SAVING, DONE, FAILED = "waiting", "uploading", "saving", "done", "failed"
+WAITING, UPLOADING, SAVING, DONE, FAILED, PAUSED = "waiting", "uploading", "saving", "done", "failed", "paused"
 BACKOFF = (30, 60, 120, 300, 600)  # seconds before each retry; then it stays failed
 KEEP_DONE = 100  # finished uploads kept in the list for Transfers
 
@@ -46,6 +50,10 @@ class Job:
     created: float = field(default_factory=time.time)
     finished: float = 0.0
     file_id: Optional[str] = None  # the server's id once saved
+    resume: Dict[str, dict] = field(default_factory=dict)  # part number -> {file_id, total, done}: a half-sent part
+    group: str = ""  # files copied in together (see fs.DriveFS._group)
+    group_name: str = ""
+    group_root: str = ""
 
 
 class Uploads:
@@ -80,14 +88,19 @@ class Uploads:
             except TypeError:
                 continue
             if job.status in (UPLOADING, SAVING):
-                job.status = WAITING  # the app closed during it: carry on
+                job.status = WAITING  # the app or the PC stopped during it: carry on
             job.speed = 0.0
             self.jobs[job.id] = job
 
     def save_now(self) -> None:
         with self.lock:
-            data = [asdict(j) for j in self.jobs.values()]
             self._dirty = False
+            data = []
+            for job in self.jobs.values():
+                d = asdict(job)
+                d["resume"] = {k: {"file_id": v.get("file_id"), "total": v.get("total"), "done": list(v.get("done") or [])}
+                               for k, v in job.resume.items() if v.get("file_id")}
+                data.append(d)
         tmp = self.store_path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -100,8 +113,10 @@ class Uploads:
         self._dirty = True  # saved within a second by the loop (not on every change)
 
     # ── From any thread ──
-    def add(self, local: str, dest: str, name: str, size: int, replaces: Optional[str] = None) -> Job:
+    def add(self, local: str, dest: str, name: str, size: int, replaces: Optional[str] = None,
+            group: tuple = ("", "", "")) -> Job:
         job = Job(local=local, dest=dest, name=name, size=size, replaces=replaces)
+        job.group, job.group_name, job.group_root = group
         with self.lock:
             self.jobs[job.id] = job
         self._changed()
@@ -130,6 +145,45 @@ class Uploads:
         with self.lock:
             self.jobs.pop(job_id, None)
         self._changed()
+
+    def pause(self, job_ids: List[str]) -> None:
+        """Stops these uploads where they are (sent pieces are kept) until resumed."""
+        if self._wake is not None:
+            try:
+                self.bg.run(self._pause(job_ids), 30)
+            except Exception as e:
+                log.warning(f"Pausing uploads: {e}")
+        for job_id in job_ids:  # the loop isn't running yet (or didn't answer): nothing is being sent
+            job = self.jobs.get(job_id)
+            if job and job.status in (WAITING, FAILED):
+                job.status, job.speed = PAUSED, 0.0
+        self._changed()
+
+    async def _pause(self, job_ids: List[str]) -> None:
+        tasks = []
+        for job_id in job_ids:
+            job = self.jobs.get(job_id)
+            if job and job.status in (WAITING, UPLOADING, SAVING, FAILED):
+                job.status, job.speed = PAUSED, 0.0
+                task = self.tasks.get(job_id)
+                if task:
+                    task.cancel()
+                    tasks.append(task)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def resume_jobs(self, job_ids: List[str]) -> None:
+        for job_id in job_ids:
+            job = self.jobs.get(job_id)
+            if job and job.status in (PAUSED, FAILED):
+                job.status, job.error, job.attempts, job.retry_at = WAITING, "", 0, 0.0
+        self._changed()
+        self._poke()
+
+    def pause_all(self) -> None:
+        self.pause([j.id for j in self.all() if j.status != DONE])
+
+    def resume_all(self) -> None:
+        self.resume_jobs([j.id for j in self.all() if j.status in (PAUSED, FAILED)])
 
     def retry(self, job_id: str) -> None:
         job = self.jobs.get(job_id)
@@ -216,8 +270,9 @@ class Uploads:
         try:
             file = await self._upload(job)
         except asyncio.CancelledError:
-            if job.status != DONE:
-                job.status, job.speed = WAITING, 0.0
+            if job.status not in (DONE, PAUSED):
+                job.status = WAITING
+            job.speed = 0.0
             raise
         except Exception as e:
             job.attempts += 1
@@ -288,8 +343,12 @@ class Uploads:
                 seen["n"] = 0
                 return PartReader(job.local, part["start"], part["length"], part["file_name"])
 
+            # The pieces sent of this part so far (kept on disk): a restart continues from there
+            resume = job.resume.setdefault(key, {})
+            resume["changed"] = self._changed
             message_id = await self.account.send(chat_id, reader, part["file_name"], part["caption"], None, progress,
-                                                 on_wait=lambda text: setattr(job, "error", text))
+                                                 on_wait=lambda text: setattr(job, "error", text), resume=resume)
+            job.resume.pop(key, None)
             job.done_parts[key] = message_id
             done_before += part["length"]
             self._changed()
@@ -302,6 +361,59 @@ class Uploads:
             if e.status == 409:  # saved already (the app closed right after saving it)
                 return None
             if e.status == 400 and "part" in str(e).lower():
-                job.done_parts = {}  # the parts sent before can't be used: send them again
+                job.done_parts, job.resume = {}, {}  # the parts sent before can't be used: send them again
             raise
         return (body or {}).get("file")
+
+
+def group_stats(jobs: List[Job]) -> List[dict]:
+    """Uploads by group, newest first: {id, name, folder (True for a folder copied in), files, done,
+    failed, paused, size, sent, speed, state, last, jobs}. A file with no group is a group of its own."""
+    groups: Dict[str, dict] = {}
+    for job in jobs:
+        gid = job.group or job.id
+        g = groups.get(gid)
+        if g is None:
+            g = groups[gid] = {"id": gid, "name": job.group_name or job.name, "folder": bool(job.group_root),
+                               "dest": job.dest, "single": not job.group, "files": 0, "done": 0, "failed": 0,
+                               "paused": 0, "busy": 0, "size": 0, "sent": 0, "speed": 0.0, "last": 0.0, "jobs": []}
+        g["jobs"].append(job)
+        g["files"] += 1
+        g["size"] += job.size
+        g["sent"] += job.size if job.status == DONE else min(job.sent, job.size)
+        g["speed"] += job.speed
+        g["last"] = max(g["last"], job.finished or job.created)
+        if job.status == DONE:
+            g["done"] += 1
+        elif job.status == FAILED:
+            g["failed"] += 1
+        elif job.status == PAUSED:
+            g["paused"] += 1
+        elif job.status in (UPLOADING, SAVING):
+            g["busy"] += 1
+    for g in groups.values():
+        left = g["files"] - g["done"]
+        if left == 0:
+            g["state"] = DONE
+        elif g["busy"]:
+            g["state"] = UPLOADING
+        elif g["paused"] and g["paused"] + g["failed"] == left:
+            g["state"] = PAUSED
+        elif g["failed"] == left:
+            g["state"] = FAILED
+        else:
+            g["state"] = WAITING
+        if g["single"] and g["files"] == 1:
+            g["name"] = g["jobs"][0].name
+    return sorted(groups.values(), key=lambda g: (g["state"] == DONE, -g["last"]))
+
+
+def eta_text(seconds: float) -> str:
+    if seconds <= 0 or seconds != seconds:
+        return ""
+    if seconds < 60:
+        return "less than a minute left"
+    if seconds < 3600:
+        return f"about {int(seconds // 60) + 1} min left"
+    hours, rest = divmod(int(seconds), 3600)
+    return f"about {hours} h {rest // 60} min left" if hours < 48 else f"about {hours // 24} days left"

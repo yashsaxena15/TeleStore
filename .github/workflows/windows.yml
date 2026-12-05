@@ -107,11 +107,12 @@ jobs:
         run: echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
   # Only this job gets a token that can write releases, and only for pushes to main or windows-v* tags
+  # The old app is replaced by TeleStore Drive (windows-drive/): merges to main no longer publish it;
+  # only an explicit windows-v* tag would
   publish:
     needs: build
     if: >-
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/windows-v'))
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/windows-v')
     runs-on: ubuntu-latest
     permissions:
       contents: write

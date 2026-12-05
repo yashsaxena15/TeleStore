@@ -45,25 +45,64 @@ def test_updates_only_take_the_drive_apps_releases():
     assert found[0].sha256_url == "s"
 
 
-def test_the_panel_shows_transfers_and_settings(qt, tmp_path):
+def _service(d, tmp_path):
     from types import SimpleNamespace
+    return SimpleNamespace(uploads=d.uploads, reader=d.reader, fs=d.fs, cache=d.cache, telegram="signed out",
+                           telegram_name=lambda: "", letter="T", mount=None, root="T:\\", set_cache_gb=lambda gb: None,
+                           cache_folder=str(tmp_path), free_space=lambda: 5 * 1024 ** 3)
 
+
+def test_the_panel_shows_folders_with_their_files_and_settings(qt, tmp_path):
     from telestore_drive.ui.panel import Panel
     from telestore_drive.ui.runner import Runner
     d = Drive(tmp_path)
     d.uploads.set_telegram_ready(False)
-    d.write_file("/Home/a.txt", b"abc")
-    service = SimpleNamespace(uploads=d.uploads, reader=d.reader, fs=d.fs, cache=d.cache, telegram="signed out",
-                              telegram_name=lambda: "", letter="T", mount=None, root="T:\\", set_cache_gb=lambda gb: None)
-    panel = Panel(service, Settings(), Runner(), d.server)
+    d.fs.mkdir("/Home/Trip", 0o755)
+    d.fs.readdir("/Home/Trip")
+    for i in range(3):
+        d.write_file(f"/Home/Trip/{i}.jpg", b"x" * 1000)
+    panel = Panel(_service(d, tmp_path), Settings(), Runner(), d.server)
     panel.show()
     panel.refresh()
-    assert panel.transfers.list.count() == 1
-    assert "Waiting for Telegram" in panel.transfers.summary.text() or panel.transfers.summary.text()
+    tree = panel.transfers.tree
+    assert tree.topLevelItemCount() == 1
+    row = tree.topLevelItem(0)
+    assert "Trip" in row.text(0) and "0 of 3 files" in row.text(1) and "Waiting for Telegram" in row.text(1)
+    row.setExpanded(True)
+    panel.refresh()
+    assert row.childCount() == 3
+    assert "3 files" in panel.transfers.summary.text()
     panel.tabs.setCurrentWidget(panel.settings_tab)
     assert panel.settings_tab.telegram_button.text() == "Connect Telegram"
+    assert "free" in panel.settings_tab.folder.text()
     panel.hide()
     assert not panel.timer.isActive()
     panel.show()
     assert panel.timer.isActive()  # (it used to stay stopped after being hidden once)
+    d.close()
+
+
+def test_transfers_keep_their_scroll_while_uploads_move(qt, tmp_path):
+    from telestore_drive.ui.panel import Panel
+    from telestore_drive.ui.runner import Runner
+    d = Drive(tmp_path)
+    d.uploads.set_telegram_ready(False)
+    for i in range(60):
+        d.write_file(f"/Home/f{i}.txt", b"x" * 100)
+        for g in d.fs.groups.values():
+            g["last"] = -1e9  # long ago: each file its own row
+    panel = Panel(_service(d, tmp_path), Settings(), Runner(), d.server)
+    panel.resize(440, 400)
+    panel.show()
+    panel.refresh()
+    qt.processEvents()  # Qt sets the scroll range when it lays the list out
+    bar = panel.transfers.tree.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum())
+    first = panel.transfers.tree.topLevelItem(0)
+    for job in d.uploads.all():  # progress changes on every row
+        job.sent, job.status, job.speed = 50, "uploading", 10.0
+    panel.refresh()
+    qt.processEvents()
+    assert bar.value() == bar.maximum() and panel.transfers.tree.topLevelItem(0) is first
     d.close()
