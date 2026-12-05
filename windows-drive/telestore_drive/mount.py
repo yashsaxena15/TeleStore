@@ -50,9 +50,32 @@ def free_letters(preferred: str = "") -> list:
 
 def options(label: str = LABEL) -> dict:
     if sys.platform == "win32":
-        # uid/gid -1: files belong to whoever runs the app. VolumePrefix: a network drive (see above).
-        return {"uid": -1, "gid": -1, "volname": label, "VolumePrefix": rf"\{label}\Drive"}
+        # uid/gid -1: files belong to whoever runs the app
+        return {"uid": -1, "gid": -1, "volname": label}
     return {}
+
+
+def extra_args(label: str = LABEL) -> list:
+    """Arguments mfusepy can't pass as -o options. WinFsp takes the network drive's prefix only as
+    "--VolumePrefix=…" (as "-o VolumePrefix=…" it refuses to mount: STATUS_INVALID_PARAMETER)."""
+    if sys.platform == "win32":
+        return [rf"--VolumePrefix=\{label}\Drive"]
+    return []
+
+
+def _with_args(mfusepy, extra: list) -> None:
+    """Adds [extra] to the arguments mfusepy hands to fuse_main (it builds them itself)."""
+    if not extra or getattr(mfusepy.fuse_main_real, "telestore_extra", None) == extra:
+        return
+    import ctypes
+    real = mfusepy.fuse_main_real
+
+    def fuse_main_real(argc, argv, *rest):
+        args = [argv[i] for i in range(argc)]
+        args = args[:1] + [a.encode("utf-8") for a in extra] + args[1:]
+        return real(len(args), (ctypes.c_char_p * len(args))(*args), *rest)
+    fuse_main_real.telestore_extra = extra
+    mfusepy.fuse_main_real = fuse_main_real
 
 
 class Mount:
@@ -83,6 +106,7 @@ class Mount:
     def _run(self) -> None:
         try:
             import mfusepy  # loads WinFsp's (or libfuse's) library: only once it's needed
+            _with_args(mfusepy, extra_args(self.label))
             mfusepy.FUSE(self.fs, self.mountpoint, foreground=True, nothreads=False, encoding="utf-8",
                          **options(self.label))
         except BaseException as e:  # never kill the app

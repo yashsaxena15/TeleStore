@@ -56,6 +56,9 @@ def test_the_drive_works_with_ordinary_file_calls(mounted):
     d.server.add_file("/Home/Movies", "clip.mp4", video)
 
     assert sorted(os.listdir(root)) == ["Home", "Starred", "Trash"]
+    if sys.platform == "win32":  # a network drive: Windows keeps no Recycle Bin on it
+        import ctypes
+        assert ctypes.windll.kernel32.GetDriveTypeW(root) == 4  # DRIVE_REMOTE
     assert os.listdir(p(root, "Home")) == ["Movies"]
     with open(p(root, "Home", "Movies", "clip.mp4"), "rb") as f:
         assert f.read() == video  # straight from "Telegram"
