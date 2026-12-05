@@ -90,7 +90,7 @@ def test_transfers_keep_their_scroll_while_uploads_move(qt, tmp_path):
     for i in range(60):
         d.write_file(f"/Home/f{i}.txt", b"x" * 100)
         for g in d.fs.groups.values():
-            g["last"] = 0  # each file its own row
+            g["last"] = -1e9  # long ago: each file its own row
     panel = Panel(_service(d, tmp_path), Settings(), Runner(), d.server)
     panel.resize(440, 400)
     panel.show()
