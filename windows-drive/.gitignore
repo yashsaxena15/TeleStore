@@ -1,0 +1,6 @@
+installer/winfsp.msi
+installer/Output/
+installer/*.ico
+build/
+dist/
+*.spec
