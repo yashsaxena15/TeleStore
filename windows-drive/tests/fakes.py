@@ -24,7 +24,7 @@ class FakeTelegram:
     async def ensure_chat(self, chat_id):
         assert chat_id == CHAT
 
-    async def send(self, chat_id, make_reader, file_name, caption, thumb, progress, on_wait=None):
+    async def send(self, chat_id, make_reader, file_name, caption, thumb, progress, on_wait=None, resume=None):
         reader = make_reader()
         try:
             data = reader.read()

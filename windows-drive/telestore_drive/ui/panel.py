@@ -8,12 +8,13 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QProgressBar, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+                               QListWidgetItem, QMenu, QProgressBar, QPushButton, QSpinBox, QTabWidget, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from telestore_drive import __version__, autostart
 from telestore_drive.mount import free_letters
-from telestore_drive.uploads import DONE, FAILED, SAVING, UPLOADING, WAITING
+from telestore_drive.uploads import DONE, FAILED, PAUSED, SAVING, UPLOADING, WAITING, eta_text, group_stats
 from telestore_drive.ui.dialogs import note
 
 
@@ -47,83 +48,247 @@ def open_folder(path: str) -> None:
 
 
 class TransfersTab(QWidget):
+    """Uploads by folder (or by files copied in together), with files inside; the rows are updated in
+    place, so the list keeps where it's scrolled to."""
+
+    MAX_CHILDREN = 500
+
     def __init__(self, service):
         super().__init__()
         self.service = service
-        self.list = QListWidget()
-        self.list.setSelectionMode(QListWidget.NoSelection)
         self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.pause_button = QPushButton("Pause all")
+        self.pause_button.clicked.connect(self._pause_all)
         clear = QPushButton("Clear finished")
         clear.clicked.connect(lambda: (service.uploads.clear_finished(), self.refresh()))
         top = QHBoxLayout()
         top.addWidget(self.summary, 1)
+        top.addWidget(self.pause_button)
         top.addWidget(clear)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Name", "Progress"])
+        self.tree.setColumnCount(2)
+        self.tree.header().setStretchLastSection(True)
+        self.tree.setColumnWidth(0, 190)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
+        self.tree.itemExpanded.connect(lambda item: self.refresh())
+        self.hint = note("Right-click a row to pause, resume, retry or cancel it.")
         layout = QVBoxLayout(self)
         layout.addLayout(top)
-        layout.addWidget(self.list)
-        self._shown = None
+        layout.addWidget(self.tree, 1)
+        layout.addWidget(self.hint)
+        self.groups = {}  # group id -> its row
+        self.files = {}  # job id -> its row
+        self.reading = None  # the "Opening from Telegram" row
+        self.speeds = {}  # group id -> smoothed speed (for the time left)
 
+    # ── Summary ──
+    @staticmethod
+    def summary_text(groups, reading=()) -> str:
+        active = [g for g in groups if g["state"] != DONE]
+        if not active:
+            text = "Everything is uploaded"
+        else:
+            files = sum(g["files"] - g["done"] for g in active)
+            left = sum(g["size"] - g["sent"] for g in active)
+            speed = sum(g["speed"] for g in active)
+            folders = len([g for g in active if g["folder"]])
+            what = f"{folders} folder{'s' if folders != 1 else ''} · " if folders else ""
+            paused = all(g["state"] == PAUSED for g in active)
+            text = (f"{'Paused' if paused else 'Uploading'} {what}{files} file{'s' if files != 1 else ''} · "
+                    f"{size_text(left)} left")
+            if speed and not paused:
+                text += f" · {size_text(speed)}/s · {eta_text(left / speed)}"
+        if reading:
+            text += f" · opening {len(reading)} file{'s' if len(reading) != 1 else ''}"
+        return text
+
+    # ── Rows ──
     def refresh(self) -> None:
-        jobs = sorted(self.service.uploads.all(), key=lambda j: (j.status == DONE, -(j.finished or j.created)))
+        jobs = self.service.uploads.all()
+        groups = group_stats(jobs)
         reading = self.service.reader.recent()
-        rows = [("read", r) for r in reading] + [("job", j) for j in jobs]
-        key = [(k, r["name"] if k == "read" else (r.id, r.status, int(r.sent / 65536), r.error)) for k, r in rows]
-        active = [j for j in jobs if j.status != DONE]
-        self.summary.setText(f"{len(active)} uploading or waiting" if active else "Everything is uploaded")
-        if key == self._shown:
+        self.summary.setText(self.summary_text(groups, reading))
+        active = [g for g in groups if g["state"] != DONE]
+        all_paused = bool(active) and all(g["state"] in (PAUSED, FAILED) for g in active)
+        self.pause_button.setText("Resume all" if all_paused else "Pause all")
+        self.pause_button.setEnabled(bool(active))
+        self._reading_row(reading)
+        seen = set()
+        for g in groups:
+            seen.add(g["id"])
+            item = self.groups.get(g["id"])
+            if item is None:
+                item = QTreeWidgetItem()
+                item.setData(0, Qt.UserRole, ("group", g["id"]))
+                if g["state"] != DONE:
+                    self.tree.insertTopLevelItem(1 if self.reading is not None else 0, item)  # new ones on top
+                else:
+                    self.tree.addTopLevelItem(item)
+                self.groups[g["id"]] = item
+            self._group_row(item, g)
+            if g["single"]:
+                item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicator)
+            else:
+                item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
+                if item.isExpanded():
+                    self._children(item, g)
+        for gid in [k for k in self.groups if k not in seen]:  # cleared
+            item = self.groups.pop(gid)
+            for i in range(item.childCount()):
+                self.files.pop(item.child(i).data(0, Qt.UserRole)[1], None)
+            self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(item))
+            self.speeds.pop(gid, None)
+
+    def _reading_row(self, reading) -> None:
+        if reading and self.reading is None:
+            self.reading = QTreeWidgetItem()
+            self.reading.setData(0, Qt.UserRole, ("reading", ""))
+            self.tree.insertTopLevelItem(0, self.reading)
+        if not reading and self.reading is not None:
+            self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(self.reading))
+            self.reading = None
+        if self.reading is None:
             return
-        self._shown = key
-        self.list.clear()
-        for kind, row in rows[:300]:
-            item = QListWidgetItem()
-            widget = self._read_row(row) if kind == "read" else self._job_row(row)
-            item.setSizeHint(widget.sizeHint())
-            self.list.addItem(item)
-            self.list.setItemWidget(item, widget)
+        speed = sum(r["speed"] for r in reading)
+        _set(self.reading, 0, "⬇ Opening from Telegram")
+        _set(self.reading, 1, f"{len(reading)} file{'s' if len(reading) != 1 else ''} · {size_text(speed)}/s")
+        while self.reading.childCount() > len(reading):
+            self.reading.removeChild(self.reading.child(self.reading.childCount() - 1))
+        for n, r in enumerate(reading):
+            child = self.reading.child(n) if n < self.reading.childCount() else None
+            if child is None:
+                child = QTreeWidgetItem()
+                self.reading.addChild(child)
+            _set(child, 0, r["name"])
+            _set(child, 1, f"{size_text(r['bytes'])} · {size_text(r['speed'])}/s")
 
-    def _read_row(self, r: dict) -> QWidget:
-        w = QWidget()
-        box = QVBoxLayout(w)
-        box.setContentsMargins(6, 4, 6, 4)
-        box.addWidget(QLabel(f"⬇ {r['name']}"))
-        box.addWidget(note(f"Opening from Telegram · {size_text(r['bytes'])} · {size_text(r['speed'])}/s"))
-        return w
+    def _group_row(self, item, g) -> None:
+        icon = "📁" if g["folder"] else "⬆"
+        if g["single"]:
+            name = g["name"]
+        elif g["folder"]:
+            name = g["name"]
+        else:
+            name = f"{g['files']} files to {g['name']}"
+        _set(item, 0, f"{icon} {name}")
+        _set(item, 1, self._progress(g))
+        item.setToolTip(0, f"To {g['dest']}")
+        errors = [j.error for j in g["jobs"] if j.status == FAILED and j.error]
+        item.setToolTip(1, errors[0] if errors else "")
 
-    def _job_row(self, job) -> QWidget:
-        w = QWidget()
-        box = QVBoxLayout(w)
-        box.setContentsMargins(6, 4, 6, 4)
-        head = QHBoxLayout()
-        head.addWidget(QLabel(f"⬆ {job.name}"), 1)
-        if job.status == FAILED:
-            retry = QPushButton("Retry")
-            retry.clicked.connect(lambda _=False, j=job.id: (self.service.uploads.retry(j), self.refresh()))
-            head.addWidget(retry)
-        if job.status != DONE:
-            remove = QPushButton("Remove")
-            remove.setToolTip("Stop this upload and take the file off the drive")
-            remove.clicked.connect(lambda _=False, j=job.id: (self.service.fs.discard_upload(j), self.refresh()))
-            head.addWidget(remove)
-        box.addLayout(head)
-        pct = int(job.sent * 100 / job.size) if job.size else 0
-        text = {
-            WAITING: "Waiting" + (" for Telegram" if not self.service.uploads.telegram_ready else ""),
-            UPLOADING: f"Uploading {pct}% of {size_text(job.size)}" + (f" · {size_text(job.speed)}/s" if job.speed else ""),
-            SAVING: "Saving",
-            DONE: f"Uploaded · {size_text(job.size)} · to {job.dest}",
-            FAILED: "Failed",
-        }.get(job.status, job.status)
-        if job.error:
-            text += f" · {job.error}"
-        box.addWidget(note(text))
-        if job.status == UPLOADING:
-            bar = QProgressBar()
-            bar.setRange(0, 100)
-            bar.setValue(pct)
-            bar.setTextVisible(False)
-            bar.setFixedHeight(6)
-            box.addWidget(bar)
-        return w
+    def _progress(self, g) -> str:
+        pct = int(g["sent"] * 100 / g["size"]) if g["size"] else 100
+        files = "" if g["single"] else f"{g['done']} of {g['files']} files · "
+        sizes = f"{size_text(g['sent'])} of {size_text(g['size'])}"
+        state = g["state"]
+        if state == DONE:
+            return f"Uploaded · {'' if g['single'] else str(g['files']) + ' files · '}{size_text(g['size'])}"
+        if state == PAUSED:
+            return f"Paused · {pct}% · {files}{sizes}"
+        if state == FAILED:
+            return f"Failed ({g['failed']}) · {files}{sizes} · right-click › Retry"
+        old = self.speeds.get(g["id"], 0.0)
+        speed = g["speed"] if not old else old * 0.7 + g["speed"] * 0.3
+        self.speeds[g["id"]] = speed
+        if state == WAITING:
+            waiting = "Waiting for Telegram" if not self.service.uploads.telegram_ready else "Waiting"
+            return f"{waiting} · {files}{sizes}" + (f" · {g['failed']} failed" if g["failed"] else "")
+        text = f"{pct}% · {files}{sizes}"
+        if speed > 0:
+            text += f" · {size_text(speed)}/s · {eta_text((g['size'] - g['sent']) / speed)}"
+        if g["failed"]:
+            text += f" · {g['failed']} failed"
+        return text
+
+    def _children(self, item, g) -> None:
+        order = {FAILED: 0, UPLOADING: 1, SAVING: 1, WAITING: 2, PAUSED: 2, DONE: 3}
+        jobs = sorted(g["jobs"], key=lambda j: (order.get(j.status, 2), j.created))[:self.MAX_CHILDREN]
+        want = [j.id for j in jobs]
+        have = [item.child(i).data(0, Qt.UserRole)[1] for i in range(item.childCount())]
+        if have != want:  # rebuild only when the files (or their order) changed
+            for job_id in have:
+                self.files.pop(job_id, None)
+            item.takeChildren()
+            for job in jobs:
+                child = QTreeWidgetItem()
+                child.setData(0, Qt.UserRole, ("job", job.id))
+                item.addChild(child)
+                self.files[job.id] = child
+        for job in jobs:
+            child = self.files.get(job.id)
+            if child is not None:
+                _set(child, 0, job.name)
+                _set(child, 1, _job_text(job, self.service.uploads.telegram_ready))
+                child.setToolTip(1, job.error or "")
+
+    # ── Actions ──
+    def _jobs_of(self, item):
+        kind, key = item.data(0, Qt.UserRole) or ("", "")
+        if kind == "job":
+            job = self.service.uploads.get(key)
+            return [job] if job else []
+        if kind == "group":
+            return [j for j in self.service.uploads.all() if (j.group or j.id) == key]
+        return []
+
+    def _menu(self, pos) -> None:
+        item = self.tree.itemAt(pos)
+        jobs = self._jobs_of(item) if item else []
+        if not jobs:
+            return
+        ids = [j.id for j in jobs]
+        live = [j.id for j in jobs if j.status != DONE]
+        menu = QMenu(self)
+        if any(j.status in (WAITING, UPLOADING, SAVING) for j in jobs):
+            menu.addAction("Pause", lambda: self._do(self.service.uploads.pause, live))
+        if any(j.status in (PAUSED, FAILED) for j in jobs):
+            menu.addAction("Resume" if any(j.status == PAUSED for j in jobs) else "Retry",
+                           lambda: self._do(self.service.uploads.resume_jobs, ids))
+        if live:
+            menu.addSeparator()
+            menu.addAction("Cancel (remove from the drive)", lambda: self._cancel(live))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _do(self, action, ids) -> None:
+        action(ids)
+        self.refresh()
+
+    def _cancel(self, ids) -> None:
+        from telestore_drive.ui.dialogs import confirm
+        if confirm(self, "Cancel upload", f"Stop uploading {len(ids)} file{'s' if len(ids) != 1 else ''} and remove "
+                   f"{'them' if len(ids) != 1 else 'it'} from the drive? Files already uploaded stay."):
+            self.service.fs.cancel_jobs(ids)
+            self.refresh()
+
+    def _pause_all(self) -> None:
+        if self.pause_button.text() == "Pause all":
+            self.service.uploads.pause_all()
+        else:
+            self.service.uploads.resume_all()
+        self.refresh()
+
+
+def _set(item, column: int, text: str) -> None:
+    if item.text(column) != text:  # (setting the same text still repaints)
+        item.setText(column, text)
+
+
+def _job_text(job, telegram_ready: bool) -> str:
+    pct = int(job.sent * 100 / job.size) if job.size else 0
+    if job.status == UPLOADING:
+        text = f"{pct}% of {size_text(job.size)}" + (f" · {size_text(job.speed)}/s" if job.speed else "")
+    elif job.status == WAITING:
+        text = ("Waiting" if telegram_ready else "Waiting for Telegram") + f" · {size_text(job.size)}"
+    else:
+        text = {SAVING: "Saving", DONE: f"Uploaded · {size_text(job.size)}", PAUSED: f"Paused · {pct}%",
+                FAILED: "Failed"}.get(job.status, job.status)
+    if job.error and job.status != DONE:
+        text += f" · {job.error}"
+    return text
 
 
 class NotificationsTab(QWidget):
@@ -193,6 +358,18 @@ class SettingsTab(QWidget):
         clear = QPushButton("Clear now")
         clear.clicked.connect(lambda: (service.cache.clear(), self.refresh()))
         self.cache_used = QLabel()
+        self.folder = QLabel()
+        self.folder.setWordWrap(True)
+        self.folder.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        change = QPushButton("Change…")
+        change.clicked.connect(self._pick_folder)
+        default = QPushButton("Default")
+        default.setToolTip("Back to the folder on this PC's system drive")
+        default.clicked.connect(lambda: self._set_folder(""))
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(self.folder, 1)
+        folder_row.addWidget(change)
+        folder_row.addWidget(default)
         cache_row = QHBoxLayout()
         cache_row.addWidget(self.cache)
         cache_row.addWidget(self.cache_used, 1)
@@ -237,6 +414,7 @@ class SettingsTab(QWidget):
         form.addRow("Telegram", self.telegram)
         form.addRow("", self.telegram_button)
         form.addRow("Drive letter", self.letter)
+        form.addRow("Cache folder", folder_row)
         form.addRow("Keep on this PC", cache_row)
         form.addRow("Upload speed", speed_row)
         form.addRow("", self.startup)
@@ -244,9 +422,9 @@ class SettingsTab(QWidget):
         form.addRow("", update_row)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
-        layout.addWidget(note("Opened files are kept on this PC up to the size above, so they open at once next "
-                              "time; the oldest go first. Files you copy into the drive stay here until they're "
-                              "uploaded."))
+        layout.addWidget(note("Opened files are kept in the cache folder up to the size above, so they open at once "
+                              "next time; the oldest go first. Files you copy into the drive also wait there until "
+                              "they're uploaded, so pick a drive with room for what you copy in."))
         layout.addStretch()
         layout.addWidget(note(f"TeleStore Drive {__version__}"))
         self.refresh()
@@ -265,6 +443,10 @@ class SettingsTab(QWidget):
             self.telegram.setText(state.capitalize() if state == "connecting" else state)
             self.telegram_button.setText("Connect Telegram again")
         self.cache_used.setText(f"{size_text(self.service.cache.total)} used")
+        folder = self.service.cache_folder
+        pending = self.settings.cache_folder and os.path.normcase(self.settings.cache_folder) != os.path.normcase(folder)
+        self.folder.setText(f"{folder}\n{size_text(self.service.free_space())} free"
+                            + (f"\nChanges to {self.settings.cache_folder} after a restart" if pending else ""))
 
     def _letter(self) -> None:
         letter = self.letter.currentData()
@@ -272,6 +454,27 @@ class SettingsTab(QWidget):
             self.settings.drive_letter = letter
             self.settings.save()
             self.changed.emit("restart")
+
+    def _pick_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Cache folder", self.service.cache_folder)
+        if folder:
+            self._set_folder(os.path.normpath(folder))
+
+    def _set_folder(self, folder: str) -> None:
+        letter = self.service.letter if sys.platform == "win32" else ""
+        if folder and letter and os.path.splitdrive(folder)[0].upper().rstrip(":") == letter.upper():
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "Cache folder", "The cache can't be on the TeleStore drive itself. Pick a folder "
+                                "on one of this PC's own drives.")
+            return
+        if folder and not folder.lower().rstrip("\\/").endswith("telestore drive cache"):
+            folder = os.path.join(folder, "TeleStore Drive cache")  # its own folder, never mixed with yours
+        if folder == self.settings.cache_folder:
+            return
+        self.settings.cache_folder = folder
+        self.settings.save()
+        self.refresh()
+        self.changed.emit("restart")
 
     def _cache(self, gb: int) -> None:
         self.settings.cache_gb = gb

@@ -8,9 +8,15 @@ which leaves a hole in the file).
 
 It replaces the client's save_file for big files (over 10 MB); small files and thumbnails still go
 the library's way. Anything unexpected makes that file go the library's way too (see install()).
+
+Resuming: Telegram keeps the pieces of an unfinished upload for a while, under the upload's own id.
+When the caller sets RESUME (a dict) around send_document, the id and the pieces already sent are
+kept in it, so after a pause, a lost connection or a restart of the PC the same upload carries on
+with only the missing pieces. If Telegram has forgotten them by then, the caller starts over.
 """
 
 import asyncio
+import contextvars
 import inspect
 import io
 import logging
@@ -25,6 +31,8 @@ log = logging.getLogger("telestore.fast_upload")
 PIECE = 512 * 1024
 BIG = 10 * 1024 * 1024
 PIECE_ATTEMPTS = 5
+# {"file_id": int, "total": int, "done": [piece numbers], "changed": callable}: see the module's notes
+RESUME: contextvars.ContextVar = contextvars.ContextVar("telestore_resume", default=None)
 
 
 class FastUploadError(Exception):
@@ -32,10 +40,20 @@ class FastUploadError(Exception):
 
 
 async def save_big_file(client, fp, file_size: int, file_name: str, progress=None, progress_args=(),
-                        connections: int = 3, per_connection: int = 4, make_session=None):
-    """Uploads [fp] (a seekable binary file of [file_size] bytes) and returns its InputFileBig."""
+                        connections: int = 3, per_connection: int = 4, make_session=None, resume=None):
+    """Uploads [fp] (a seekable binary file of [file_size] bytes) and returns its InputFileBig.
+    With [resume], an earlier unfinished upload of the same file continues (see RESUME)."""
     total = math.ceil(file_size / PIECE)
-    file_id = client.rnd_id()
+    if resume is not None and resume.get("file_id") and resume.get("total") == total:
+        file_id = int(resume["file_id"])
+        done = set(int(i) for i in resume.get("done") or [])
+    else:
+        file_id = client.rnd_id()
+        done = set()
+        if resume is not None:
+            resume.update(file_id=file_id, total=total, done=[])
+    if resume is not None:
+        resume["done"] = sorted(done)
     make_session = make_session or (lambda: _media_session(client))
     sessions = []
     try:
@@ -67,6 +85,11 @@ async def save_big_file(client, fp, file_size: int, file_name: str, progress=Non
                         file_id=file_id, file_part=index, file_total_parts=total, bytes=data))
                     if ok is False:
                         raise FastUploadError(f"Telegram refused piece {index}")
+                    if resume is not None:
+                        resume["done"].append(index)
+                        changed = resume.get("changed")
+                        if changed:
+                            changed()
                     break
                 except tg_errors.FloodWait as e:
                     await asyncio.sleep(int(e.value) + 1)
@@ -84,6 +107,9 @@ async def save_big_file(client, fp, file_size: int, file_name: str, progress=Non
         for index in range(total):
             if failure:
                 break
+            if index in done:
+                continue  # sent before the upload was interrupted
+            fp.seek(index * PIECE)
             data = fp.read(PIECE)
             if not data:
                 break
@@ -108,6 +134,15 @@ async def save_big_file(client, fp, file_size: int, file_name: str, progress=Non
     if failure:
         raise FastUploadError(f"A piece couldn't be sent: {failure[0]}")
     return raw.types.InputFileBig(id=file_id, parts=total, name=file_name)
+
+
+def forget(resume) -> None:
+    """Starts a resumable upload over (Telegram forgot its pieces, or it went another way)."""
+    if resume is not None:
+        resume.update(file_id=None, total=None, done=[])
+        changed = resume.get("changed")
+        if changed:
+            changed()
 
 
 async def _media_session(client):
@@ -140,11 +175,12 @@ def install(client, connections: int = 3, per_connection: int = 4) -> None:
             name = getattr(fp, "name", "file")
             try:
                 return await save_big_file(client, fp, size, name if isinstance(name, str) else "file", progress,
-                                           progress_args, connections, per_connection)
+                                           progress_args, connections, per_connection, resume=RESUME.get())
             except (asyncio.CancelledError, StopTransmission, ValueError):
                 raise
             except Exception as e:
                 log.warning(f"Fast upload failed ({e}); sending this file the usual way")
+                forget(RESUME.get())
                 fp.seek(0)
                 return await original(path, progress=progress, progress_args=progress_args)
         finally:

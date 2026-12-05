@@ -22,6 +22,8 @@ class Settings:
     username: str = ""
     drive_letter: str = "T"
     cache_gb: int = 10  # how much of opened files is kept on this PC
+    cache_folder: str = ""  # where opened files' pieces and files waiting to upload are kept ("" = the default)
+    cache_folder_used: str = ""  # the folder the last run used (to move waiting uploads when it changes)
     start_with_windows: bool = True
     parallel: int = 2  # files uploaded at once
     speed_limit_kb: int = 0  # 0 = no cap
@@ -45,6 +47,8 @@ class Settings:
         s.cache_gb = min(500, max(1, _int(s.cache_gb, 10)))
         s.parallel = min(6, max(1, _int(s.parallel, 2)))
         s.speed_limit_kb = max(0, _int(s.speed_limit_kb, 0))
+        s.cache_folder = str(s.cache_folder or "").strip()
+        s.cache_folder_used = str(s.cache_folder_used or "").strip()
         s.start_with_windows = bool(s.start_with_windows)
         s.check_updates = bool(s.check_updates)
         s.update_channel = s.update_channel if s.update_channel in ("beta", "stable") else "beta"

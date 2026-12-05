@@ -163,12 +163,14 @@ class TelegramAccount:
 
     async def send(self, chat_id: int, make_reader: Callable[[], object], file_name: str, caption: str,
                    thumb: Optional[str], progress: Callable[[int, int], Awaitable[None]],
-                   on_wait: Optional[Callable[[str], None]] = None) -> int:
+                   on_wait: Optional[Callable[[str], None]] = None, resume: Optional[dict] = None) -> int:
         """Sends one file or part and returns its message id. Waits when Telegram says to slow down,
-        and tries again after a network problem (each try starts the part from its beginning)."""
+        and tries again after a network problem. With [resume] (kept by the caller, also across
+        restarts), a big part continues with the pieces Telegram doesn't have yet."""
         attempt = 0
         while True:
             reader = make_reader()
+            token = fast_upload.RESUME.set(resume)
             try:
                 msg = await self.client.send_document(chat_id, document=reader, file_name=file_name, caption=caption,
                                                       thumb=thumb, force_document=True, progress=progress,
@@ -186,12 +188,18 @@ class TelegramAccount:
                 attempt += 1
                 if attempt >= PART_ATTEMPTS:
                     raise TelegramError(f"Telegram upload failed: {_friendly(e)}") from e
+                if "FILE_PART" in str(e).upper() and resume and resume.get("file_id"):
+                    # Telegram no longer has the pieces sent earlier: this part starts over
+                    log.info(f"Telegram forgot the earlier pieces of {file_name}; sending it again")
+                    fast_upload.forget(resume)
+                    continue
                 wait = 5 * 3 ** (attempt - 1)  # 5, 15, 45 s
                 log.warning(f"Upload of {file_name} failed ({e}); trying again in {wait} s")
                 if on_wait:
                     on_wait(f"Network problem; trying again in {wait} s")
                 await asyncio.sleep(wait)
             finally:
+                fast_upload.RESUME.reset(token)
                 try:
                     reader.close()
                 except Exception:

@@ -205,3 +205,52 @@ def test_a_connection_that_cant_open_closes_the_ones_already_open(monkeypatch):
     with pytest.raises(ConnectionError):
         asyncio.run(go())
     assert opened[0].stopped
+
+
+def test_an_interrupted_upload_continues_with_only_the_missing_pieces(monkeypatch):
+    monkeypatch.setattr(fu, "PIECE", 100)
+    data = bytes(range(250)) * 4  # 1000 bytes -> 10 pieces
+    saves = []
+    resume = {"changed": lambda: saves.append(1)}
+    first = []
+
+    async def interrupted():
+        made = iter([FakeSession(first)])
+
+        async def make():
+            return next(made)
+        task = asyncio.ensure_future(fu.save_big_file(FakeClient(), io.BytesIO(data), len(data), "f", connections=1,
+                                                      per_connection=1, make_session=make, resume=resume))
+        while len(first) < 6:  # the PC shuts down (or Pause) part-way
+            await asyncio.sleep(0.0005)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(interrupted())
+    sent_before = sorted(p for p, *_ in first)
+    assert resume["file_id"] == 777 and resume["total"] == 10 and sorted(resume["done"]) == sent_before
+    assert saves  # each piece is noted for saving to disk
+
+    class OtherId(FakeClient):
+        def rnd_id(self):
+            return 999  # a new upload would get a new id
+
+    second = []
+
+    async def go():
+        made = iter([FakeSession(second)])
+
+        async def make():
+            return next(made)
+        return await fu.save_big_file(OtherId(), io.BytesIO(data), len(data), "f", connections=1, per_connection=1,
+                                      make_session=make, resume=resume)
+    result = asyncio.run(go())
+    assert result.id == 777  # the same upload as before
+    assert sorted(p for p, *_ in second) == [i for i in range(10) if i not in sent_before]  # only what was missing
+    assert all(fid == 777 for *_, fid in second)
+
+
+def test_forget_starts_a_resumable_upload_over():
+    resume = {"file_id": 5, "total": 3, "done": [0, 1]}
+    fu.forget(resume)
+    assert resume["file_id"] is None and resume["done"] == []

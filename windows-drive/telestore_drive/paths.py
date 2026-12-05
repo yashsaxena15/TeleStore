@@ -17,7 +17,8 @@ def data_dir() -> str:
 
 
 def cache_dir() -> str:
-    """%LOCALAPPDATA%\\TeleStore Drive\\cache: pieces of opened files and files waiting to upload."""
+    """The default cache folder, %LOCALAPPDATA%\\TeleStore Drive\\cache: pieces of opened files and files
+    waiting to upload (Settings can put it elsewhere: see service.DriveService.cache_folder)."""
     base = os.getenv("TELESTORE_DRIVE_HOME")
     if base:
         base = os.path.join(base, "cache")
