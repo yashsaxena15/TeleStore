@@ -107,7 +107,8 @@ def test_stopping_early_cancels_the_pieces_ahead():
 
 
 def test_a_connection_that_stops_answering_is_given_up_on_and_the_piece_fetched_again(monkeypatch):
-    monkeypatch.setattr(fd, "PIECE_TIMEOUT", 0.05)
+    monkeypatch.setattr(fd, "DEAD_AFTER", 0.1)
+    monkeypatch.setattr(fd, "CHECK_EVERY", 0.02)
     hung = {"n": 0}
     s = _Session()
     real_invoke = s.invoke
@@ -120,7 +121,7 @@ def test_a_connection_that_stops_answering_is_given_up_on_and_the_piece_fetched_
         return await real_invoke(req, **kw)
     s.invoke = invoke
     dropped = []
-    r = _reader(s)
+    r = _reader(s, window=1)  # one piece at a time: nothing else comes back on the connection meanwhile
 
     async def drop(dc_id, session):
         dropped.append(session)
@@ -143,3 +144,66 @@ def test_a_network_drop_is_waited_out_but_other_errors_are_not(monkeypatch):
         raise RuntimeError("FILE_ID_INVALID")
     with pytest.raises(RuntimeError):
         asyncio.run(_all(_reader(_Session(refused)), 0, 10))
+
+
+def test_a_slow_piece_on_a_connection_that_keeps_answering_is_waited_for(monkeypatch):
+    # What 1.0.20 got wrong: Telegram serving a free account slowly made pieces take over 15 s, and
+    # each such piece closed its connection (losing the other pieces on it) and was asked for again
+    monkeypatch.setattr(fd, "DEAD_AFTER", 0.15)
+    monkeypatch.setattr(fd, "CHECK_EVERY", 0.02)
+    s = _Session()
+    real_invoke = s.invoke
+    asked = []
+
+    async def invoke(req, **kw):
+        asked.append(req.offset)
+        if req.offset == 0:
+            await asyncio.sleep(0.5)  # well over DEAD_AFTER, while the other pieces keep coming back
+        else:
+            await asyncio.sleep(0.03)
+        return await real_invoke(req, **kw)
+    s.invoke = invoke
+    dropped = []
+    r = _reader(s, window=4)
+
+    async def drop(dc_id, session):
+        dropped.append(session)
+    r._drop = drop
+
+    async def go():
+        stop = asyncio.Event()
+
+        async def others():  # other reads keep the connection busy (and answering) meanwhile
+            while not stop.is_set():
+                assert await _all(r, fd.CHUNK, 2 * fd.CHUNK - 1) == DATA[fd.CHUNK:2 * fd.CHUNK]
+        busy = asyncio.ensure_future(others())
+        first = await _all(r, 0, fd.CHUNK - 1)
+        stop.set()
+        await busy
+        return first
+    assert asyncio.run(go()) == DATA[:fd.CHUNK]
+    assert dropped == [] and asked.count(0) == 1  # not closed, not asked for twice
+
+
+def test_a_piece_that_never_comes_back_is_asked_again_on_the_same_connection(monkeypatch):
+    monkeypatch.setattr(fd, "SLOW_PIECE", 0.2)
+    monkeypatch.setattr(fd, "CHECK_EVERY", 0.02)
+    s = _Session()
+    real_invoke = s.invoke
+    lost = {"n": 0}
+
+    async def invoke(req, **kw):
+        if req.offset == 0 and lost["n"] == 0:
+            lost["n"] += 1
+            await asyncio.Event().wait()  # this one answer never comes
+        return await real_invoke(req, **kw)
+    s.invoke = invoke
+    dropped = []
+    r = _reader(s, window=1)
+    r.heard[id(s)] = 10 ** 9  # the connection keeps answering
+
+    async def drop(dc_id, session):
+        dropped.append(session)
+    r._drop = drop
+    assert asyncio.run(_all(r, 0, 10)) == DATA[:11]
+    assert dropped == []

@@ -11,9 +11,12 @@ pieces in flight, so several downloads and a video play side by side. A piece th
 again; anything this can't read (a file served from Telegram's CDN) raises Unsupported, and the
 caller reads it the library's way.
 
-A connection that stops answering is given up on after PIECE_TIMEOUT seconds (the library would
-retry it for minutes) and a new one is opened, and while the network is down a piece keeps being
-tried for PATIENCE seconds, so a short drop of the internet only pauses a copy.
+A connection counts as broken only when nothing at all has come back on it for DEAD_AFTER seconds
+(the library would retry it for minutes); then it's closed and the piece asked for on a fresh one.
+A slow piece on a connection that's still answering is left to arrive: Telegram serves a free
+account slowly at times, and a piece queued behind others can take a while without anything being
+wrong. While the network is down a piece keeps being tried for PATIENCE seconds, so a short drop of
+the internet only pauses a copy.
 """
 
 import asyncio
@@ -29,13 +32,20 @@ from pyrogram.session import Auth, Session
 log = logging.getLogger("telestore.fast_download")
 CHUNK = 1024 * 1024  # Telegram's largest piece; offsets stay multiples of it
 ATTEMPTS = 5
-PIECE_TIMEOUT = 15  # seconds for one 1 MB piece before its connection counts as broken
+DEAD_AFTER = 20  # seconds with nothing back on a connection before it counts as broken
+CHECK_EVERY = 2.0
+SLOW_PIECE = 90  # a piece still not back after this is asked for again (its connection stays open)
+PIECE_LIMIT = 600  # the library's own time limit for one piece (the check above comes first)
 OPEN_TIMEOUT = 30
 PATIENCE = 120  # seconds a piece keeps being tried while the network is down
 
 
 class Unsupported(Exception):
     """This file can't be read the fast way (read it the library's way instead)."""
+
+
+class SlowPiece(TimeoutError):
+    """One piece took too long while its connection kept answering: ask again, keep the connection."""
 
 
 class ReferenceExpired(Exception):
@@ -71,6 +81,7 @@ class FastReader:
         self.pools: Dict[int, List[Session]] = {}
         self.turn: Dict[int, int] = {}
         self.locks: Dict[int, asyncio.Lock] = {}
+        self.heard: Dict[int, float] = {}  # id(session) -> when something last came back on it
 
     async def _session(self, dc_id: int) -> Session:
         """One of the open connections to [dc_id], in turn (opened the first time they're needed)."""
@@ -100,6 +111,7 @@ class FastReader:
         pool = self.pools.get(dc_id) or []
         if session in pool:
             pool.remove(session)
+        self.heard.pop(id(session), None)
         try:
             await asyncio.wait_for(session.stop(), 5)  # a broken connection mustn't hold this up
         except Exception:
@@ -114,9 +126,8 @@ class FastReader:
             try:
                 session = await self._session(dc_id)
                 async with self.pieces:
-                    r = await asyncio.wait_for(session.invoke(raw.functions.upload.GetFile(
-                        location=location, offset=index * CHUNK, limit=CHUNK, precise=False, cdn_supported=False),
-                        retries=0, timeout=PIECE_TIMEOUT, sleep_threshold=30), PIECE_TIMEOUT * 1.3)
+                    r = await self._ask(session, raw.functions.upload.GetFile(
+                        location=location, offset=index * CHUNK, limit=CHUNK, precise=False, cdn_supported=False))
                 if isinstance(r, raw.types.upload.File):
                     return r.bytes
                 raise Unsupported(type(r).__name__)  # e.g. FileCdnRedirect
@@ -132,9 +143,32 @@ class FastReader:
                 if attempt >= ATTEMPTS and (not network or time.monotonic() >= give_up_at):
                     raise
                 log.info(f"Piece {index} failed ({type(e).__name__}: {e}); trying again")
-                if network and session is not None:
+                if network and session is not None and not isinstance(e, SlowPiece):
                     await self._drop(dc_id, session)  # the next try opens a fresh connection
                 await asyncio.sleep(min(8, attempt * 1.5))
+
+    async def _ask(self, session: Session, request):
+        """[request] on [session], waiting as long as the connection keeps answering (other pieces
+        coming back on it); TimeoutError once nothing has come back on it for DEAD_AFTER seconds."""
+        started = time.monotonic()
+        key = id(session)
+        task = asyncio.ensure_future(session.invoke(request, retries=0, timeout=PIECE_LIMIT, sleep_threshold=30))
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=CHECK_EVERY)
+                if done:
+                    result = task.result()
+                    self.heard[key] = time.monotonic()
+                    return result
+                now = time.monotonic()
+                if now - max(self.heard.get(key, 0.0), started) > DEAD_AFTER:
+                    raise TimeoutError(f"nothing back on this connection for {DEAD_AFTER} s")
+                if now - started > SLOW_PIECE:
+                    raise SlowPiece(f"no answer for {SLOW_PIECE} s")
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def read(self, message, start: int, end: int) -> AsyncIterator[bytes]:
         """Bytes [start, end] of the message's file, in order, several pieces fetched at once."""

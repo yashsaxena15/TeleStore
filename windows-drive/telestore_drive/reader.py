@@ -38,6 +38,7 @@ class RemoteReader:
         self.next_offset: Dict[str, int] = {}  # where the last read of each file ended
         self.activity: Dict[str, dict] = {}  # file id -> {name, bytes, started, at}: what's coming from Telegram
         self.guard = threading.Lock()
+        self.fetching: Dict[str, int] = {}  # file id -> fetches from Telegram running now (for Transfers)
         # (file id, part) -> (first block, last block, its fetch): the read-ahead running for each file
         self.ahead: Dict[Tuple[str, int], Tuple[int, int, Future]] = {}
 
@@ -109,12 +110,14 @@ class RemoteReader:
     async def _fetch_ahead(self, file_id: str, name: str, part: dict, index: int, first: int, last: int) -> None:
         p_size = int(part["size"])
         start, stop = first * BLOCK, min(p_size, (last + 1) * BLOCK) - 1
-        self._note(file_id, name, 0)
+        self._note(file_id, name, 0, +1)
         try:
             data = await self.account.read(int(part["chat_id"]), int(part["message_id"]), start, stop)
         except Exception as e:
             log.info(f"Reading ahead in {name} failed ({type(e).__name__}: {e})")
             return
+        finally:
+            self._note(file_id, name, 0, -1)
         self._note(file_id, name, len(data))
         for b in range(first, last + 1):
             piece = data[(b - first) * BLOCK:(b - first + 1) * BLOCK]
@@ -156,13 +159,15 @@ class RemoteReader:
             if running and not running[2].done() and block < running[0] <= last:
                 last = running[0] - 1  # the read-ahead is fetching from there
             start, stop = block * BLOCK, min(p_size, (last + 1) * BLOCK) - 1
-            self._note(file_id, name, 0)
+            self._note(file_id, name, 0, +1)
             try:
                 data = self.bg.run(self.account.read(int(part["chat_id"]), int(part["message_id"]), start, stop),
                                    READ_TIMEOUT)
             except Exception as e:
                 log.warning(f"Reading {name} from Telegram failed: {type(e).__name__}: {e}")
                 raise ReadError(f"Couldn't read {name} from Telegram: {e}") from e
+            finally:
+                self._note(file_id, name, 0, -1)
             self._note(file_id, name, len(data))
             for b in range(block, last + 1):
                 piece = data[(b - block) * BLOCK:(b - block + 1) * BLOCK]
@@ -170,9 +175,15 @@ class RemoteReader:
                     self.cache.put(file_id, index, b, piece)
             return data[:BLOCK]
 
-    def _note(self, file_id: str, name: str, size: int) -> None:
+    def _note(self, file_id: str, name: str, size: int, running: int = 0) -> None:
         now = time.time()
         with self.guard:
+            if running:
+                left = self.fetching.get(file_id, 0) + running
+                if left > 0:
+                    self.fetching[file_id] = left
+                else:
+                    self.fetching.pop(file_id, None)
             seen = self.activity.get(file_id)
             if not seen or now - seen["at"] > 30:
                 seen = self.activity[file_id] = {"name": name, "bytes": 0, "started": now, "at": now}
@@ -183,11 +194,11 @@ class RemoteReader:
         """Files being read from Telegram right now: [{name, bytes, speed}] for Transfers."""
         now = time.time()
         with self.guard:
-            for key in [k for k, v in self.activity.items() if now - v["at"] > 60]:
+            for key in [k for k, v in self.activity.items() if now - v["at"] > 60 and k not in self.fetching]:
                 del self.activity[key]
             out = []
-            for v in self.activity.values():
-                if now - v["at"] <= seconds:
+            for key, v in self.activity.items():
+                if now - v["at"] <= seconds or key in self.fetching:  # a long fetch still shows
                     took = max(1.0, v["at"] - v["started"])
                     out.append({"name": v["name"], "bytes": v["bytes"], "speed": v["bytes"] / took})
             return out

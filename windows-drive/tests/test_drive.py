@@ -116,6 +116,15 @@ def test_reading_in_order_fetches_the_next_blocks_before_they_are_asked_for(driv
     drive.fs.release("/Home/movie.mp4", fh)
 
 
+def test_a_long_fetch_still_shows_in_transfers(drive):
+    drive.reader._note("f1", "movie.mp4", 0, +1)  # a 16 MB fetch that takes a while
+    drive.reader.activity["f1"]["at"] -= 20  # nothing back for 20 s
+    assert [r["name"] for r in drive.reader.recent()] == ["movie.mp4"]
+    drive.reader._note("f1", "movie.mp4", 0, -1)
+    drive.reader.activity["f1"]["at"] -= 20
+    assert drive.reader.recent() == []
+
+
 def test_seeking_reads_only_near_where_it_jumped(drive):
     data = os.urandom(3 * 1024 * 1024)
     drive.server.add_file("/Home", "big.bin", data, part_size=50 * 1024 * 1024)
