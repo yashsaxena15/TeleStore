@@ -1,15 +1,17 @@
-"""Faster reading of files from Telegram: several connections kept open, several pieces at once.
+"""Faster reading of files from Telegram, the way Telegram's own apps do it.
 
-Telegram's client library (Pyrogram) reads a file 1 MB at a time, one after another, over a brand-new
-connection it opens for every read (a seek in a video, every download), and by default lets only one
-file be read at a time. From a PC that comes to 1-2 MB/s whatever the line, and a second download
-waits for the first.
+Telegram hands a file out only in pieces (upload.getFile, at most 1 MB each). Its client library
+(Pyrogram) reads them one after another, over a brand-new connection for every read, and makes a new
+key and login for every connection to another data centre: from a PC that comes to 1-2 MB/s whatever
+the line. Telegram Desktop instead keeps several connections open per data centre, keeps many pieces
+in flight on them, and makes the key for another data centre once.
 
-This keeps a few connections open per Telegram data centre and asks for up to [window] 1 MB pieces of
-a range at once, spread over them, handing the bytes back in order. All reads share a limit on the
-pieces in flight, so several downloads and a video play side by side. A piece that fails is tried
-again; anything this can't read (a file served from Telegram's CDN) raises Unsupported, and the
-caller reads it the library's way.
+This does the same: up to [connections] connections per data centre, kept open; the key (and login)
+for another data centre made once and used by every connection to it; and one Gate for every read
+together, which lets more pieces go at once while Telegram is happy and fewer after it asks to wait.
+piece() gets one piece (reader.py keeps a file streaming with it); read() a range, several pieces at
+once, handed back in order. Anything this can't read (a file served from Telegram's CDN) raises
+Unsupported, and the caller reads it the library's way.
 
 A connection counts as broken only when nothing at all has come back on it for DEAD_AFTER seconds
 (the library would retry it for minutes); then it's closed and the piece asked for on a fresh one.
@@ -29,9 +31,14 @@ from pyrogram import errors as tg_errors
 from pyrogram.file_id import FileId, FileType
 from pyrogram.session import Auth, Session
 
+from telestore_drive.fast_upload import Gate
+
 log = logging.getLogger("telestore.fast_download")
 CHUNK = 1024 * 1024  # Telegram's largest piece; offsets stay multiples of it
 ATTEMPTS = 5
+CONNECTIONS = 8  # per data centre
+MOST_IN_FLIGHT = 32  # pieces asked for at once by every read together, at most...
+LEAST_IN_FLIGHT = 4  # ...and at least, after Telegram asks to wait
 DEAD_AFTER = 20  # seconds with nothing back on a connection before it counts as broken
 CHECK_EVERY = 2.0
 SLOW_PIECE = 90  # a piece still not back after this is asked for again (its connection stays open)
@@ -73,15 +80,16 @@ def location_of(file_id: FileId):
 
 
 class FastReader:
-    def __init__(self, client, connections: int = 4, window: int = 8, max_in_flight: int = 24):
+    def __init__(self, client, connections: int = CONNECTIONS, window: int = 16, max_in_flight: int = MOST_IN_FLIGHT):
         self.client = client
         self.connections = max(1, connections)
         self.window = max(1, window)
-        self.pieces = asyncio.Semaphore(max(1, max_in_flight))  # shared by every read
+        self.gate = Gate(max(1, max_in_flight), min(LEAST_IN_FLIGHT, max(1, max_in_flight)), "asking for")
         self.pools: Dict[int, List[Session]] = {}
         self.turn: Dict[int, int] = {}
         self.locks: Dict[int, asyncio.Lock] = {}
         self.heard: Dict[int, float] = {}  # id(session) -> when something last came back on it
+        self.keys: Dict[int, bytes] = {}  # data centre -> the key made (and logged in) for it, once
 
     async def _session(self, dc_id: int) -> Session:
         """One of the open connections to [dc_id], in turn (opened the first time they're needed)."""
@@ -95,16 +103,42 @@ class FastReader:
             return pool[n % len(pool)]
 
     async def _open(self, dc_id: int) -> Session:
+        """A new connection to [dc_id] (called with that data centre's lock held)."""
         storage = self.client.storage
         home = await storage.dc_id()
         test = await storage.test_mode()
-        key = await storage.auth_key() if dc_id == home else await Auth(self.client, dc_id, test).create()
+        if dc_id == home:
+            session = Session(self.client, dc_id, await storage.auth_key(), test, is_media=True)
+            await asyncio.wait_for(session.start(), OPEN_TIMEOUT)
+            return session
+        key = self.keys.get(dc_id)
+        if key is not None:
+            session = Session(self.client, dc_id, key, test, is_media=True)
+            try:
+                await asyncio.wait_for(session.start(), OPEN_TIMEOUT)
+                return session
+            except tg_errors.Unauthorized:
+                self.keys.pop(dc_id, None)  # Telegram forgot it: make a new one below
+                await self._stop(session)
+        # Another data centre, the first time: a key of its own, logged in with this account's login
+        key = await asyncio.wait_for(Auth(self.client, dc_id, test).create(), OPEN_TIMEOUT)
         session = Session(self.client, dc_id, key, test, is_media=True)
-        await asyncio.wait_for(session.start(), OPEN_TIMEOUT)
-        if dc_id != home:
+        try:
+            await asyncio.wait_for(session.start(), OPEN_TIMEOUT)
             exported = await self.client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc_id))
             await session.invoke(raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes))
+        except BaseException:
+            await self._stop(session)
+            raise
+        self.keys[dc_id] = key  # the next connections to it open at once
         return session
+
+    @staticmethod
+    async def _stop(session: Session) -> None:
+        try:
+            await asyncio.wait_for(session.stop(), 5)  # a broken connection mustn't hold this up
+        except Exception:
+            pass
 
     async def _drop(self, dc_id: int, session: Session) -> None:
         """Forgets a connection that broke (a new one opens next time)."""
@@ -112,10 +146,7 @@ class FastReader:
         if session in pool:
             pool.remove(session)
         self.heard.pop(id(session), None)
-        try:
-            await asyncio.wait_for(session.stop(), 5)  # a broken connection mustn't hold this up
-        except Exception:
-            pass
+        await self._stop(session)
 
     async def _piece(self, dc_id: int, location, index: int) -> bytes:
         give_up_at = time.monotonic() + PATIENCE
@@ -125,25 +156,33 @@ class FastReader:
             session = None
             try:
                 session = await self._session(dc_id)
-                async with self.pieces:
+                await self.gate.enter()
+                try:
                     r = await self._ask(session, raw.functions.upload.GetFile(
                         location=location, offset=index * CHUNK, limit=CHUNK, precise=False, cdn_supported=False))
+                finally:
+                    self.gate.leave()
                 if isinstance(r, raw.types.upload.File):
+                    self.gate.ok()
                     return r.bytes
                 raise Unsupported(type(r).__name__)  # e.g. FileCdnRedirect
             except (Unsupported, asyncio.CancelledError):
                 raise
             except tg_errors.FileReferenceExpired as e:
                 raise ReferenceExpired() from e
-            except tg_errors.FloodWait as e:
-                log.info(f"Telegram asked to wait {e.value} s before piece {index}")
-                await asyncio.sleep(int(e.value) + 1)
+            except (tg_errors.FloodWait, tg_errors.FloodPremiumWait) as e:
+                seconds = int(e.value or 0)
+                self.gate.wait_asked(seconds)  # fewer pieces at once from now on
+                await asyncio.sleep(seconds + 1)  # a wait isn't a failed attempt
             except Exception as e:
+                if isinstance(e, tg_errors.Unauthorized):
+                    self.keys.pop(dc_id, None)  # the key for that data centre: made again next time
                 network = isinstance(e, (OSError, ConnectionError, TimeoutError, asyncio.TimeoutError))
                 if attempt >= ATTEMPTS and (not network or time.monotonic() >= give_up_at):
                     raise
                 log.info(f"Piece {index} failed ({type(e).__name__}: {e}); trying again")
-                if network and session is not None and not isinstance(e, SlowPiece):
+                if session is not None and not isinstance(e, SlowPiece) and (
+                        network or isinstance(e, tg_errors.Unauthorized)):
                     await self._drop(dc_id, session)  # the next try opens a fresh connection
                 await asyncio.sleep(min(8, attempt * 1.5))
 
@@ -152,7 +191,7 @@ class FastReader:
         coming back on it); TimeoutError once nothing has come back on it for DEAD_AFTER seconds."""
         started = time.monotonic()
         key = id(session)
-        task = asyncio.ensure_future(session.invoke(request, retries=0, timeout=PIECE_LIMIT, sleep_threshold=30))
+        task = asyncio.ensure_future(session.invoke(request, retries=0, timeout=PIECE_LIMIT, sleep_threshold=0))
         try:
             while True:
                 done, _ = await asyncio.wait({task}, timeout=CHECK_EVERY)
@@ -170,14 +209,22 @@ class FastReader:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def read(self, message, start: int, end: int) -> AsyncIterator[bytes]:
-        """Bytes [start, end] of the message's file, in order, several pieces fetched at once."""
+    @staticmethod
+    def _where(message):
         media = media_of(message)
         if media is None:
             raise Unsupported("no file in the message")
         file_id = FileId.decode(media.file_id)
-        location = location_of(file_id)
-        dc_id = file_id.dc_id
+        return file_id.dc_id, location_of(file_id)
+
+    async def piece(self, message, index: int) -> bytes:
+        """Piece [index] (bytes index x 1 MB onwards, 1 MB or what's left) of the message's file."""
+        dc_id, location = self._where(message)
+        return await self._piece(dc_id, location, index)
+
+    async def read(self, message, start: int, end: int) -> AsyncIterator[bytes]:
+        """Bytes [start, end] of the message's file, in order, several pieces fetched at once."""
+        dc_id, location = self._where(message)
         first, last = start // CHUNK, end // CHUNK
         ahead: Dict[int, asyncio.Task] = {}
         nxt = first

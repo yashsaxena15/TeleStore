@@ -198,3 +198,17 @@ def test_a_copy_that_is_gone_says_to_copy_the_file_again(tmp_path):
         time.sleep(0.05)
     assert job.status == FAILED and job.error == GONE  # not tried again and again
     d.close()
+
+
+def test_stopping_an_upload_without_waiting_takes_it_off_at_once(tmp_path):
+    d = Drive(tmp_path)
+    d.uploads.set_telegram_ready(False)
+    d.write_file("/Home/a.txt", b"a")
+    (job,) = d.uploads.all()
+    t = time.monotonic()
+    d.uploads.cancel(job.id, wait=False)
+    assert time.monotonic() - t < 0.5 and d.uploads.all() == []
+    d.uploads.set_telegram_ready(True)
+    time.sleep(0.3)
+    assert d.tg.sent == []  # it never started
+    d.close()

@@ -4,7 +4,8 @@ channel. The session is saved with secure_store (encrypted for this Windows user
 
 import asyncio
 import logging
-from typing import Awaitable, Callable, Optional
+import time
+from typing import Awaitable, Callable, Optional, Tuple
 
 from pyrogram import Client, enums
 from pyrogram import errors as tg_errors
@@ -14,6 +15,8 @@ from telestore_drive import __version__, fast_download, fast_upload, secure_stor
 log = logging.getLogger("telestore.telegram")
 SESSION_FILE = "telegram.session"
 PART_ATTEMPTS = 4
+NO_FILE = ("This file's message in your storage channel has no file in it any more (it was deleted or "
+           "changed in Telegram), so it can't be opened.")
 
 
 class TelegramError(Exception):
@@ -214,10 +217,40 @@ class TelegramAccount:
             msg = await self.client.get_messages(chat_id, message_id)
             if not msg or getattr(msg, "empty", False):
                 raise TelegramError("That file's message isn't in your storage channel any more.")
+            if fast_download.media_of(msg) is None:
+                raise TelegramError(NO_FILE)
             if len(self.messages) > 2000:
                 self.messages.clear()
             self.messages[key] = msg
         return self.messages[key]
+
+    async def piece(self, chat_id: int, message_id: int, index: int) -> bytes:
+        """Piece [index] of the file in one message (1 MB from index x 1 MB; the last one shorter)."""
+        if self.client is None:
+            raise TelegramError("Telegram isn't connected.")
+        if self.fast:
+            for attempt in range(2):
+                msg = await self._message(chat_id, message_id)
+                try:
+                    return await self.fast.piece(msg, index)
+                except fast_download.ReferenceExpired:
+                    self.messages.pop((chat_id, message_id), None)  # fetch it again, with a new reference
+                    if attempt:
+                        raise TelegramError("Telegram keeps refusing this file's reference.")
+                except fast_download.Unsupported as e:
+                    log.info(f"Reading this file the library's way ({e})")
+                    break
+        msg = await self._message(chat_id, message_id)  # the library's way
+        async for chunk in self.client.stream_media(msg, offset=index, limit=1):
+            return bytes(chunk)
+        return b""
+
+    async def speed_test(self, chat_id: int, message_id: int, pieces: int) -> Tuple[int, float]:
+        """Fetches the first [pieces] pieces of a file the way a copy does (nothing kept): (bytes, seconds)."""
+        await self._message(chat_id, message_id)  # not counted: the message is looked up once anyway
+        started = time.monotonic()
+        got = await asyncio.gather(*(self.piece(chat_id, message_id, i) for i in range(pieces)))
+        return sum(len(g) for g in got), time.monotonic() - started
 
     async def read(self, chat_id: int, message_id: int, start: int, end: int) -> bytes:
         """Bytes [start, end] of the file in one message, several 1 MB pieces fetched at once."""

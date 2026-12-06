@@ -2,7 +2,10 @@
 
 Each folder's list is kept for a short while (FRESH seconds), so File Explorer's many questions about
 the same folder don't each go to the server; changes made on the website or the phone show up when it
-is fetched again. Files written on this PC that haven't finished uploading are laid over the server's
+is fetched again. A list that's older than that is still answered with at once, and fetched again in
+the background: File Explorer waits for the server only for a folder it has never listed (or one this
+PC just changed), never just because a list got old, so it doesn't stop responding while a big
+folder's list comes. Files written on this PC that haven't finished uploading are laid over the server's
 lists ("pending"), so they show at once with their size.
 
 Names are matched without regard to case, as Windows does.
@@ -114,6 +117,7 @@ class Tree:
         self.listings: Dict[str, _Listing] = {}
         self.fetching: Dict[str, threading.Lock] = {}
         self.pending: Dict[str, Node] = {}  # real path (casefolded) -> a file on this PC not on the server yet
+        self.edits: Dict[str, int] = {}  # folder -> changes made to its list from this PC (see _refresh)
 
     # ── Lists ──
     def _fetch(self, key: str) -> Dict[str, Node]:
@@ -130,6 +134,11 @@ class Tree:
             if known and time.monotonic() - known.at < self.fresh:
                 return self._merged(key, known.children)
             gate = self.fetching.setdefault(key, threading.Lock())
+            if known is not None:  # old: answered with now, fetched again in the background
+                if gate.acquire(blocking=False):
+                    threading.Thread(target=self._refresh, args=(key, gate, self.edits.get(key, 0)), name="list",
+                                     daemon=True).start()
+                return self._merged(key, known.children)
         with gate:  # one fetch per folder at a time; the others wait for it
             with self.lock:
                 known = self.listings.get(key)
@@ -147,6 +156,36 @@ class Tree:
             with self.lock:
                 self.listings[key] = _Listing(children, time.monotonic())
                 return self._merged(key, children)
+
+    def _refresh(self, key: str, gate: threading.Lock, edits: int) -> None:
+        """Fetches an old list again (the gate is held; released here)."""
+        try:
+            try:
+                children = self._fetch(key)
+            except ApiError as e:
+                log.info(f"Using the last list of {key} ({e})")
+                with self.lock:
+                    known = self.listings.get(key)
+                    if known is not None:
+                        known.at = time.monotonic() - self.fresh + RETRY
+                return
+            except Exception:
+                log.exception(f"Fetching the list of {key}")
+                return
+            with self.lock:
+                # Kept only if nothing changed in this folder from this PC meanwhile (else it was fetched
+                # before that change: the next ask fetches it again)
+                if self.edits.get(key, 0) == edits:
+                    self.listings[key] = _Listing(children, time.monotonic())
+        finally:
+            gate.release()
+
+    def peek(self, key: str) -> Optional[Dict[str, Node]]:
+        """A folder's list as it's kept now (with pending files), without asking the server; None when
+        it isn't kept."""
+        with self.lock:
+            known = self.listings.get(key)
+            return None if known is None else self._merged(key, known.children)
 
     def _merged(self, key: str, children: Dict[str, Node]) -> Dict[str, Node]:
         if not self.pending or key in ("starred", "trash"):
@@ -199,6 +238,7 @@ class Tree:
         """Shows a node in its folder's list (if that list is kept)."""
         key = key or node.parent_real
         with self.lock:
+            self._edited(key)
             known = self.listings.get(key)
             if known:
                 known.children[node.name.casefold()] = node
@@ -206,6 +246,7 @@ class Tree:
     def drop(self, node: Node, key: Optional[str] = None) -> None:
         key = key or node.parent_real
         with self.lock:
+            self._edited(key)
             known = self.listings.get(key)
             if known and known.children.get(node.name.casefold()) is node:
                 del known.children[node.name.casefold()]
@@ -221,9 +262,13 @@ class Tree:
             if self.pending.get(node.real.casefold()) is node:
                 del self.pending[node.real.casefold()]
 
+    def _edited(self, key: str) -> None:
+        self.edits[key] = self.edits.get(key, 0) + 1
+
     def invalidate(self, *keys: str) -> None:
         with self.lock:
             for key in keys:
+                self._edited(key)
                 self.listings.pop(key, None)
 
     def invalidate_under(self, folder: str) -> None:
@@ -232,6 +277,7 @@ class Tree:
         with self.lock:
             for key in list(self.listings):
                 if key.casefold() == low or key.casefold().startswith(low + "/"):
+                    self._edited(key)
                     del self.listings[key]
 
     def pending_under(self, folder: str) -> List[Node]:

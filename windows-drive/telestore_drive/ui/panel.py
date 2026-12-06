@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -337,6 +338,7 @@ class NotificationsTab(QWidget):
 
 class SettingsTab(QWidget):
     changed = Signal(str)  # what changed: telegram, signout, restart, update
+    tested = Signal(str)  # the speed test's result (sent from its thread)
 
     def __init__(self, service, settings):
         super().__init__()
@@ -395,6 +397,17 @@ class SettingsTab(QWidget):
         speed_row.addWidget(self.limit)
         speed_row.addStretch()
 
+        self.test_button = QPushButton("Test")
+        self.test_button.setToolTip("Fetches up to 64 MB of the last big file you opened or copied from the drive, "
+                                    "straight from Telegram, and shows how fast it came")
+        self.test_button.clicked.connect(self._test)
+        self.test_result = QLabel("How fast files come from Telegram")
+        self.test_result.setWordWrap(True)
+        self.tested.connect(self._tested)
+        test_row = QHBoxLayout()
+        test_row.addWidget(self.test_button)
+        test_row.addWidget(self.test_result, 1)
+
         self.startup = QCheckBox("Start TeleStore Drive when Windows starts")
         self.startup.setChecked(settings.start_with_windows)
         self.startup.setEnabled(autostart.available())
@@ -423,6 +436,7 @@ class SettingsTab(QWidget):
         form.addRow("Cache folder", folder_row)
         form.addRow("Keep on this PC", cache_row)
         form.addRow("Upload speed", speed_row)
+        form.addRow("Download speed", test_row)
         form.addRow("", self.startup)
         form.addRow("Updates", self.updates)
         form.addRow("", update_row)
@@ -453,6 +467,16 @@ class SettingsTab(QWidget):
         pending = self.settings.cache_folder and os.path.normcase(self.settings.cache_folder) != os.path.normcase(folder)
         self.folder.setText(f"{folder}\n{size_text(self.service.free_space())} free"
                             + (f"\nChanges to {self.settings.cache_folder} after a restart" if pending else ""))
+
+    def _test(self) -> None:
+        self.test_button.setEnabled(False)
+        self.test_result.setText("Testing…")
+        threading.Thread(target=lambda: self.tested.emit(self.service.speed_test()), name="speed-test",
+                         daemon=True).start()
+
+    def _tested(self, text: str) -> None:
+        self.test_button.setEnabled(True)
+        self.test_result.setText(text)
 
     def _letter(self) -> None:
         letter = self.letter.currentData()

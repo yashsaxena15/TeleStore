@@ -12,6 +12,10 @@ Trash. Apps' temporary files (~$x.docx, *.tmp…) stay on this PC and are never 
 
 This class knows nothing about FUSE: mount.py hands it to WinFsp (Windows) or libfuse (tests). Errors
 are OSErrors with an errno, which the FUSE layer turns into Windows errors.
+
+File Explorer waits for each answer (and shows "Not Responding" while it does), so nothing slow (the
+server, Telegram, an upload stopping) runs while the drive's lock is held; and any request that takes
+longer than SLOW_SECONDS is written to the log, to see what File Explorer waited for.
 """
 
 import errno
@@ -36,6 +40,8 @@ TEMPORARY_ENDINGS = (".tmp", ".temp", ".crdownload", ".partial", ".swp", "~")
 TB = 1024 ** 4
 GROUP_SECONDS = 120  # files copied within this long of each other into the same folder upload as one group
 STORAGE_SECONDS = 60
+SLOW_SECONDS = 2.0
+_slow_logged: Dict[str, float] = {}  # request -> when it was last logged as slow (at most every 10 s each)
 ACCMODE = getattr(os, "O_ACCMODE", 3)  # (Windows' os has no O_ACCMODE; WinFsp sends 0, 1 or 2)
 
 
@@ -54,6 +60,7 @@ def fs_errors(fn):
     """Turns the app's errors into the errno File Explorer understands."""
     @functools.wraps(fn)
     def wrapper(self, *args, **kw):
+        started = time.monotonic()
         try:
             return fn(self, *args, **kw)
         except FileNotFoundError:
@@ -70,6 +77,11 @@ def fs_errors(fn):
         except Exception as e:  # never take the drive down
             log.exception(f"{fn.__name__} {args[:1]}")
             raise _err(errno.EIO, str(e))
+        finally:
+            took = time.monotonic() - started
+            if took >= SLOW_SECONDS and time.monotonic() - _slow_logged.get(fn.__name__, -1e9) >= 10:
+                _slow_logged[fn.__name__] = time.monotonic()
+                log.info(f"File Explorer waited {took:.1f} s for {fn.__name__} {args[0] if args else ''}")
     return wrapper
 
 
@@ -98,6 +110,7 @@ class DriveFS:
         self.started = time.time()
         self.groups: Dict[str, dict] = {}  # recent groups: {id, name, root, last}; see _group
         self._storage = (0.0, None)
+        self._storage_fetch = threading.Lock()
         self.uid = os.getuid() if hasattr(os, "getuid") else 0
         self.gid = os.getgid() if hasattr(os, "getgid") else 0
         os.makedirs(staging, exist_ok=True)
@@ -152,15 +165,29 @@ class DriveFS:
             raise _err(errno.ENOTDIR)
         return [".", ".."] + [child.name for child in self.tree.children(node)]
 
+    def _fetch_storage(self) -> None:
+        try:
+            try:
+                known = self.api.storage()
+            except Exception:
+                known = self._storage[1] or {}
+            self._storage = (time.monotonic(), known)
+        finally:
+            self._storage_fetch.release()
+
     @fs_errors
     def statfs(self, path: str) -> dict:
+        # Asked very often (the free space File Explorer shows): answered with what's known, fetched in
+        # the background when it's old
         at, known = self._storage
-        if known is None or time.monotonic() - at > STORAGE_SECONDS:
+        if known is None:  # the first time only: asked for now
             try:
                 known = self.api.storage()
             except ApiError:
-                known = known or {}
+                known = {}
             self._storage = (time.monotonic(), known)
+        elif time.monotonic() - at > STORAGE_SECONDS and self._storage_fetch.acquire(blocking=False):
+            threading.Thread(target=self._fetch_storage, name="storage", daemon=True).start()
         used = int(known.get("total_bytes") or 0)
         total = int(known.get("quota_bytes") or 0)
         if total <= used:
@@ -182,10 +209,33 @@ class DriveFS:
         return os.path.join(self.staging, uuid.uuid4().hex)
 
     def _stop_upload(self, node: Node) -> None:
+        """Called with the lock held: the upload is taken off the list at once and stopped in the
+        background (not waited for here)."""
         if node.job:
             job_id, node.job = node.job, None
             self.by_job.pop(job_id, None)
-            self.uploads.cancel(job_id)
+            self.uploads.cancel(job_id, wait=False)
+
+    def _local_copy(self, node: Node, empty: bool) -> None:
+        """Called WITHOUT the lock: when a file that's only on Telegram is about to change, its copy on
+        this PC is fetched first, outside the lock (File Explorer keeps working meanwhile)."""
+        with self.lock:
+            needed = not node.local and not empty and node.size > 0 and bool(node.id)
+            file_id = node.id
+        if not needed:
+            return
+        local = self._new_local()
+        try:
+            self.reader.copy_to(file_id, node.name, local)
+        except BaseException:
+            _remove(local)
+            raise
+        with self.lock:
+            if node.local is None and node.id == file_id:
+                node.replaces, node.local, node.size = node.id, local, os.path.getsize(local)
+                self.tree.add_pending(node)
+                local = None
+        _remove(local)  # another request made its copy meanwhile
 
     def _make_local(self, node: Node, empty: bool) -> None:
         """A copy on this PC to change (made from Telegram unless it's being emptied)."""
@@ -221,6 +271,7 @@ class DriveFS:
         if write:
             if node.area != "home":
                 raise _err(errno.EACCES, "Files in Trash and Starred can't be changed here; open them from Home.")
+            self._local_copy(node, empty=bool(flags & os.O_TRUNC))
             with self.lock:
                 self._make_local(node, empty=bool(flags & os.O_TRUNC))
                 node.writers += 1
@@ -237,8 +288,12 @@ class DriveFS:
     def create(self, path: str, mode: int, flags: int = 0) -> int:
         folder, name = os.path.split(path.replace("\\", "/").rstrip("/"))
         parent = self._home_dir(folder or "/")
+        self.tree.listing(parent.real)  # fetched (when needed) before the lock is taken
         with self.lock:
-            existing = self.tree.listing(parent.real).get(name.casefold())
+            known = self.tree.peek(parent.real)
+            if known is None:  # (forgotten in between: a change was just made there)
+                known = self.tree.listing(parent.real)
+            existing = known.get(name.casefold())
             if existing is not None:
                 if existing.is_dir:
                     raise _err(errno.EISDIR)
@@ -297,6 +352,7 @@ class DriveFS:
             raise _err(errno.EISDIR)
         if node.area != "home":
             raise _err(errno.EACCES)
+        self._local_copy(node, empty=length == 0)
         with self.lock:
             if not node.local:
                 self._make_local(node, empty=length == 0)
@@ -380,21 +436,21 @@ class DriveFS:
 
     def discard_upload(self, job_id: str) -> None:
         """Transfers' Remove: the upload stops and its file leaves the drive."""
+        remove = None
         with self.lock:
             node = self.by_job.pop(job_id, None)
             job = self.uploads.get(job_id)
-            self.uploads.cancel(job_id)
             if node is None:  # not in the drive's tree (yet): its copy on this PC goes now, not at the next start
                 if job is not None and os.path.abspath(job.local).startswith(os.path.abspath(self.staging) + os.sep):
-                    _remove(job.local)
+                    remove = job.local
             else:
                 node.job = None
                 if not node.writers:
                     self.tree.drop_pending(node)
                     self.tree.drop(node)
-                    if node.local:
-                        _remove(node.local)
-                        node.local = None
+                    remove, node.local = node.local, None
+        self.uploads.cancel(job_id)  # waited for (it may be reading the copy), outside the lock
+        _remove(remove)
 
     # ── Changing ──
     @fs_errors
@@ -434,13 +490,18 @@ class DriveFS:
     def _delete(self, node: Node) -> None:
         """Home: to Trash. Starred: unstar. Trash: delete forever. A file not uploaded yet: gone."""
         if node.area == "home" and node.local:
+            remove = None
             with self.lock:
-                self._stop_upload(node)
+                job_id, node.job = node.job, None
+                if job_id:
+                    self.by_job.pop(job_id, None)
                 self.tree.drop_pending(node)
                 self.tree.drop(node)
                 if not node.writers:
-                    _remove(node.local)
-                    node.local = None
+                    remove, node.local = node.local, None
+            if job_id:
+                self.uploads.cancel(job_id)  # waited for (it may be reading the copy), outside the lock
+            _remove(remove)
             if node.replaces:  # the version on Telegram goes too
                 self.api.trash(node.replaces)
                 self.tree.invalidate("trash")
