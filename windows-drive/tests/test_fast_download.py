@@ -207,3 +207,110 @@ def test_a_piece_that_never_comes_back_is_asked_again_on_the_same_connection(mon
     r._drop = drop
     assert asyncio.run(_all(r, 0, 10)) == DATA[:11]
     assert dropped == []
+
+
+class _Storage:
+    async def dc_id(self):
+        return 2
+
+    async def test_mode(self):
+        return False
+
+    async def auth_key(self):
+        return b"home-key"
+
+
+class _Client:
+    storage = _Storage()
+
+    def __init__(self):
+        self.exports = 0
+
+    async def invoke(self, req):
+        self.exports += 1
+        return SimpleNamespace(id=1, bytes=b"login")
+
+
+def _fake_sessions(monkeypatch, keys_made):
+    opened = []
+
+    class Session:
+        def __init__(self, client, dc_id, key, test, is_media=False):
+            self.dc_id, self.key, self.imports = dc_id, key, 0
+            opened.append(self)
+
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+        async def invoke(self, req, **kw):
+            if isinstance(req, raw.functions.auth.ImportAuthorization):
+                self.imports += 1
+                return True
+            return raw.types.upload.File(type=raw.types.storage.FilePartial(), mtime=0,
+                                         bytes=DATA[req.offset:req.offset + req.limit])
+
+    class Auth:
+        def __init__(self, client, dc_id, test):
+            self.dc_id = dc_id
+
+        async def create(self):
+            keys_made.append(self.dc_id)
+            return f"key-{self.dc_id}".encode()
+    monkeypatch.setattr(fd, "Session", Session)
+    monkeypatch.setattr(fd, "Auth", Auth)
+    return opened
+
+
+def test_another_data_centre_gets_its_key_and_login_once_for_every_connection(monkeypatch):
+    # Pyrogram made a new key (and login) for every connection to another data centre: seconds each
+    keys_made = []
+    opened = _fake_sessions(monkeypatch, keys_made)
+    client = _Client()
+    r = fd.FastReader(client, connections=8)
+
+    async def go():
+        for _ in range(8):
+            await r._session(4)  # the file's data centre (the account's own is 2)
+    asyncio.run(go())
+    assert len(opened) == 8 and keys_made == [4]  # one key for all eight
+    assert client.exports == 1 and sum(s.imports for s in opened) == 1
+    assert all(s.key == b"key-4" for s in opened)
+
+
+def test_the_accounts_own_data_centre_needs_no_new_key(monkeypatch):
+    keys_made = []
+    opened = _fake_sessions(monkeypatch, keys_made)
+    r = fd.FastReader(_Client(), connections=3)
+
+    async def go():
+        for _ in range(3):
+            await r._session(2)
+    asyncio.run(go())
+    assert keys_made == [] and all(s.key == b"home-key" for s in opened)
+
+
+def test_reads_use_eight_connections_by_default():
+    assert fd.FastReader(None).connections == 8
+
+
+def test_a_wait_from_telegram_sends_fewer_pieces_at_once(monkeypatch):
+    monkeypatch.setattr(fd.asyncio, "sleep", _no_wait())
+    waited = {"n": 0}
+
+    def flood(req):
+        if req.offset == fd.CHUNK and not waited["n"]:
+            waited["n"] = 1
+            raise tg_errors.FloodPremiumWait(value=2)  # how Telegram slows a free account's downloads
+    r = _reader(_Session(flood))
+    before = r.gate.limit
+    assert asyncio.run(_all(r, 0, len(DATA) - 1)) == DATA
+    assert r.gate.limit < before
+
+
+def test_one_piece_on_its_own(monkeypatch):
+    r = _reader(_Session())
+    assert asyncio.run(r.piece(_message(), 2)) == DATA[2 * fd.CHUNK:3 * fd.CHUNK]
+    assert asyncio.run(r.piece(_message(), 3)) == DATA[3 * fd.CHUNK:]  # the last, shorter

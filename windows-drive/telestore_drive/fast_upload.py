@@ -52,8 +52,8 @@ class Gate:
     """How many pieces may be in flight for the account: fewer after Telegram asks to wait, then
     one more after every CALM_PIECES pieces that went through without a wait."""
 
-    def __init__(self, most: int = ACCOUNT_MOST, least: int = ACCOUNT_LEAST):
-        self.most, self.least = most, least
+    def __init__(self, most: int = ACCOUNT_MOST, least: int = ACCOUNT_LEAST, doing: str = "sending"):
+        self.most, self.least, self.doing = most, least, doing
         self.limit, self.busy, self.calm = most, 0, 0
         self.quiet_at = 0.0  # one cut per wait: the pieces in flight all hear the same one
 
@@ -75,7 +75,7 @@ class Gate:
         now = time.monotonic()
         if now >= self.quiet_at:
             self.limit = max(self.least, self.limit * 2 // 3)
-            log.info(f"Telegram asked to wait {seconds} s; sending {self.limit} pieces at once now")
+            log.info(f"Telegram asked to wait {seconds} s; {self.doing} {self.limit} pieces at once now")
         self.quiet_at = max(self.quiet_at, now + seconds + 1)
 
 

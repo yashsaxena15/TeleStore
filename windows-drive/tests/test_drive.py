@@ -2,6 +2,7 @@
 
 import errno
 import os
+import threading
 import time
 
 import pytest
@@ -61,6 +62,7 @@ class Drive:
         raise AssertionError(f"uploads didn't finish: {[(j.name, j.status, j.error) for j in self.uploads.all()]}")
 
     def close(self):
+        getattr(self.reader, "stop_all", lambda: None)()
         self.uploads.stop(5)
         self.bg.stop()
 
@@ -98,22 +100,85 @@ def test_a_file_is_read_straight_from_telegram_across_its_parts_and_kept(drive):
     assert drive.tg.reads == trips  # the second time it all comes from the cache
 
 
-def test_reading_in_order_fetches_the_next_blocks_before_they_are_asked_for(drive):
+def _wait(condition, seconds=5):
+    deadline = time.time() + seconds
+    while not condition() and time.time() < deadline:
+        time.sleep(0.02)
+    return condition()
+
+
+def test_a_copy_streams_like_telegram_desktop_many_pieces_in_flight_none_twice(drive):
+    # 1.0.23 asked for 16 MB at a time with at most 8 pieces on the way, and stopped between batches
+    data = os.urandom(40 * BLOCK)
+    drive.server.add_file("/Home", "movie.mp4", data, part_size=50 * 1024 * 1024)
+    drive.tg.piece_delay = 0.03
+    fh = drive.fs.open("/Home/movie.mp4", os.O_RDONLY)
+    for n in range(40):  # File Explorer copying it: 1 MB at a time, in order
+        assert drive.fs.read("/Home/movie.mp4", BLOCK, n * BLOCK, fh) == data[n * BLOCK:(n + 1) * BLOCK]
+    drive.fs.release("/Home/movie.mp4", fh)
+    asked = [i for _, i in drive.tg.pieces]
+    assert sorted(asked) == list(range(40))  # every piece once, none twice
+    assert drive.tg.reads == 0  # all of it streamed, no stop-and-wait batches
+    assert drive.tg.most_in_flight > 8  # more on the way at once than a 1.0.23 batch
+
+
+def test_the_stream_runs_ahead_of_the_copy(drive):
     data = os.urandom(40 * BLOCK)
     drive.server.add_file("/Home", "movie.mp4", data, part_size=50 * 1024 * 1024)
     fh = drive.fs.open("/Home/movie.mp4", os.O_RDONLY)
     file_id = drive.tree.find("/Home/movie.mp4").id
-    for n in range(10):  # File Explorer copying it: 1 MB at a time, in order
+    for n in range(10):
         assert drive.fs.read("/Home/movie.mp4", BLOCK, n * BLOCK, fh) == data[n * BLOCK:(n + 1) * BLOCK]
-    deadline = time.time() + 5
-    while not drive.cache.has(file_id, 0, 25) and time.time() < deadline:
-        time.sleep(0.02)
-    assert drive.cache.has(file_id, 0, 25)  # already here, well before the copy gets there
-    reads = drive.tg.reads
-    for n in range(10, 20):
-        assert drive.fs.read("/Home/movie.mp4", BLOCK, n * BLOCK, fh) == data[n * BLOCK:(n + 1) * BLOCK]
-    assert drive.tg.reads <= reads + 1  # at most the next read-ahead, no waiting trip in between
+    assert _wait(lambda: drive.cache.has(file_id, 0, 25))  # already here, well before the copy gets there
     drive.fs.release("/Home/movie.mp4", fh)
+
+
+def test_a_thumbnail_reading_only_the_start_doesnt_pull_the_whole_file(drive):
+    data = os.urandom(60 * BLOCK)
+    drive.server.add_file("/Home", "movie.mp4", data, part_size=100 * 1024 * 1024)
+    fh = drive.fs.open("/Home/movie.mp4", os.O_RDONLY)
+    assert drive.fs.read("/Home/movie.mp4", 65536, 0, fh) == data[:65536]
+    drive.fs.release("/Home/movie.mp4", fh)
+    time.sleep(0.5)
+    assert len(drive.tg.pieces) <= 9  # the first few blocks, not 60 MB
+
+
+def test_several_reads_of_a_copy_at_once_still_count_as_in_order(drive):
+    # File Explorer keeps a few reads of a copy going at once: they arrive slightly out of order
+    data = os.urandom(12 * BLOCK)
+    drive.server.add_file("/Home", "a.bin", data, part_size=50 * 1024 * 1024)
+    fh = drive.fs.open("/Home/a.bin", os.O_RDONLY)
+    for n in (0, 2, 1, 4, 3, 5):
+        assert drive.fs.read("/Home/a.bin", BLOCK, n * BLOCK, fh) == data[n * BLOCK:(n + 1) * BLOCK]
+    drive.fs.release("/Home/a.bin", fh)
+    assert drive.tg.reads == 0  # streamed, not fetched block by block
+
+
+def test_a_jump_fetches_only_there_and_the_old_stream_stops(drive):
+    data = os.urandom(80 * BLOCK)
+    drive.server.add_file("/Home", "movie.mp4", data, part_size=100 * 1024 * 1024)
+    fh = drive.fs.open("/Home/movie.mp4", os.O_RDONLY)
+    assert drive.fs.read("/Home/movie.mp4", BLOCK, 0, fh) == data[:BLOCK]
+    assert drive.fs.read("/Home/movie.mp4", 1000, 70 * BLOCK + 5, fh) == data[70 * BLOCK + 5:70 * BLOCK + 1005]
+    assert drive.tg.reads == 1  # the jump: just where it landed
+    time.sleep(0.3)
+    assert not any(10 < i < 70 for _, i in drive.tg.pieces)  # nothing streamed in between
+    drive.fs.release("/Home/movie.mp4", fh)
+
+
+def test_a_file_in_two_parts_streams_across_them(drive):
+    data = os.urandom(7 * BLOCK + 123)
+    drive.server.add_file("/Home", "two.bin", data, part_size=4 * BLOCK)
+    assert drive.read_file("/Home/two.bin") == data
+    assert drive.tg.reads == 0
+
+
+def test_when_streaming_fails_the_read_fetches_it_itself(drive):
+    data = os.urandom(3 * BLOCK)
+    drive.server.add_file("/Home", "a.bin", data, part_size=50 * 1024 * 1024)
+    drive.tg.fail_pieces = True  # (the stream's own retries are fast_download's; here it just fails)
+    assert drive.read_file("/Home/a.bin") == data
+    assert drive.tg.reads >= 1
 
 
 def test_a_long_fetch_still_shows_in_transfers(drive):
@@ -362,3 +427,130 @@ def test_the_piece_cache_drops_the_oldest_when_full(tmp_path):
     again = BlockCache(str(tmp_path / "c"), 8 * BLOCK)  # what's on disk is known after a restart
     assert again.total == cache.total
     assert CHAT  # (the fake channel id is shared with the server)
+
+
+def test_an_old_folder_list_is_answered_at_once_and_fetched_again_behind(drive):
+    drive.server.add_file("/Home", "a.txt", b"a")
+    assert drive.fs.readdir("/Home")[2:] == ["a.txt"]
+    drive.tree.fresh = 0  # it's old now
+    drive.server.add_file("/Home", "b.txt", b"b")
+    real = drive.server.list_all
+    started, release = threading.Event(), threading.Event()
+
+    def slow(path):
+        started.set()
+        release.wait(5)  # a big folder on a slow line
+        return real(path)
+    drive.server.list_all = slow
+    t = time.monotonic()
+    assert drive.fs.readdir("/Home")[2:] == ["a.txt"]  # the list it had, without waiting
+    assert time.monotonic() - t < 1 and started.wait(2)
+    release.set()
+    drive.tree.fresh = 60
+    assert _wait(lambda: sorted(drive.fs.readdir("/Home")[2:]) == ["a.txt", "b.txt"])
+
+
+def test_a_list_fetched_before_a_change_here_doesnt_undo_it(drive):
+    drive.server.add_file("/Home", "a.txt", b"a")
+    drive.fs.readdir("/Home")
+    drive.tree.fresh = 0
+    real = drive.server.list_all
+    release = threading.Event()
+
+    def slow(path):
+        out = real(path)  # fetched before the change below
+        release.wait(5)
+        return out
+    drive.server.list_all = slow
+    drive.fs.readdir("/Home")  # starts the fetch behind
+    drive.tree.invalidate("/Home")  # a change made here meanwhile
+    release.set()
+    time.sleep(0.2)
+    assert drive.tree.peek("/Home") is None  # the old fetch wasn't kept
+
+
+def test_making_a_file_doesnt_hold_the_drive_while_the_list_comes(drive):
+    real = drive.server.list_all
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(path):
+        entered.set()
+        release.wait(5)
+        return real(path)
+    drive.server.list_all = slow
+    t = threading.Thread(target=lambda: drive.write_file("/Home/new.txt", b"n"))
+    t.start()
+    assert entered.wait(2)
+    got = drive.tree.lock.acquire(timeout=1)  # what every other request needs
+    assert got
+    drive.tree.lock.release()
+    release.set()
+    t.join(5)
+
+
+def test_changing_a_file_on_telegram_fetches_it_without_holding_the_drive(drive):
+    data = os.urandom(3 * BLOCK)
+    drive.server.add_file("/Home", "doc.bin", data, part_size=50 * 1024 * 1024)
+    drive.fs.readdir("/Home")
+    real_copy = drive.reader.copy_to
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(*a, **k):
+        entered.set()
+        release.wait(5)
+        return real_copy(*a, **k)
+    drive.reader.copy_to = slow
+    box = {}
+    t = threading.Thread(target=lambda: box.setdefault("fh", drive.fs.open("/Home/doc.bin", os.O_RDWR)))
+    t.start()
+    assert entered.wait(2)
+    assert drive.tree.lock.acquire(timeout=1)  # File Explorer can still list and look meanwhile
+    drive.tree.lock.release()
+    release.set()
+    t.join(5)
+    fh = box["fh"]
+    assert drive.fs.read("/Home/doc.bin", 100, 0, fh) == data[:100]
+    drive.fs.release("/Home/doc.bin", fh)
+
+
+def test_a_slow_request_is_written_to_the_log(drive, monkeypatch, caplog):
+    import telestore_drive.fs as fsmod
+    monkeypatch.setattr(fsmod, "SLOW_SECONDS", 0.0)
+    monkeypatch.setattr(fsmod, "_slow_logged", {})
+    with caplog.at_level("INFO", logger="telestore.fs"):
+        drive.fs.readdir("/Home")
+    assert any("File Explorer waited" in r.message and "readdir" in r.message for r in caplog.records)
+
+
+def test_free_space_is_fetched_again_behind_when_old(drive):
+    drive.fs.statfs("/")
+    drive.fs._storage = (time.monotonic() - 3600, drive.fs._storage[1])
+    real = drive.server.storage
+    release = threading.Event()
+
+    def slow():
+        release.wait(5)
+        return real()
+    drive.server.storage = slow
+    t = time.monotonic()
+    drive.fs.statfs("/")
+    assert time.monotonic() - t < 1  # answered with what it knew
+    release.set()
+
+
+def test_changes_in_another_folder_dont_stop_a_list_from_refreshing(drive):
+    drive.server.add_file("/Home", "a.txt", b"a")
+    drive.fs.readdir("/Home")
+    drive.tree.fresh = 0
+    drive.server.add_file("/Home", "b.txt", b"b")
+    real = drive.server.list_all
+    release = threading.Event()
+
+    def slow(path):
+        release.wait(5)
+        return real(path)
+    drive.server.list_all = slow
+    drive.fs.readdir("/Home")  # starts the fetch behind
+    drive.tree.invalidate("/Home/Other")  # an upload finishing somewhere else meanwhile
+    release.set()
+    assert _wait(lambda: "b.txt" in (drive.tree.peek("/Home") or {}))

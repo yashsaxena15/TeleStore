@@ -23,7 +23,9 @@ from telestore_drive.uploads import Uploads
 
 log = logging.getLogger("telestore.service")
 GB = 1024 ** 3
+MB = 1024 ** 2
 RECONNECT_SECONDS = 30
+SPEED_TEST_PIECES = 64  # MB fetched by the speed test (at most)
 LOW_SPACE = 2 * GB  # warn when the cache folder's drive has less free
 
 
@@ -99,6 +101,7 @@ class DriveService:
 
     def stop(self) -> None:
         self._stopped = True
+        self.reader.stop_all()
         self.uploads.stop()
         try:
             self.bg.run(self.account.stop(), 10)
@@ -175,6 +178,30 @@ class DriveService:
         if self.settings.cache_folder_used != self.cache_folder:
             self.settings.cache_folder_used = self.cache_folder
             self.settings.save()
+
+    def speed_test(self) -> str:
+        """Fetches up to 64 MB of the last big file read through the drive straight from Telegram (as a
+        copy does, nothing kept) and says how fast it came. Slow: call it off the window's thread."""
+        last = self.reader.last_big
+        if not last:
+            return "Open or copy a file bigger than 10 MB from the drive first, then test with it."
+        if self.telegram != "connected":
+            return "Telegram isn't connected."
+        file_id, name = last
+        try:
+            parts = self.reader.place(file_id).get("parts") or []
+            if not parts:
+                return f"{name} has no parts to read."
+            part = max(parts, key=lambda p: int(p["size"]))
+            pieces = min(SPEED_TEST_PIECES, -(-int(part["size"]) // MB))
+            got, took = self.bg.run(self.account.speed_test(int(part["chat_id"]), int(part["message_id"]), pieces), 600)
+        except Exception as e:
+            log.warning(f"Speed test: {type(e).__name__}: {e}")
+            return f"The test couldn't finish: {e}"
+        speed = got / max(took, 0.001)
+        text = f"{speed / MB:.1f} MB/s straight from Telegram ({got / MB:.0f} MB of {name} in {took:.1f} s)"
+        log.info(f"Speed test: {text}")
+        return text
 
     def free_space(self) -> int:
         try:

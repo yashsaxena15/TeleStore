@@ -143,17 +143,22 @@ class Uploads:
         """Uploads not finished yet (the drive shows their files from this PC)."""
         return [j for j in self.all() if j.status != DONE]
 
-    def cancel(self, job_id: str, timeout: float = 30) -> None:
-        """Stops an upload and takes it off the list (its file on this PC is left to the caller)."""
-        if self._wake is not None:
-            try:
-                self.bg.run(self._cancel(job_id), timeout)
-                return
-            except Exception as e:
-                log.warning(f"Cancelling an upload: {e}")
+    def cancel(self, job_id: str, timeout: float = 30, wait: bool = True) -> None:
+        """Takes an upload off the list at once (so it never starts again) and stops it; with [wait],
+        returns once it has stopped (its file on this PC is left to the caller)."""
         with self.lock:
             self.jobs.pop(job_id, None)
         self._changed()
+        if self._wake is None:
+            return
+        # Always through the loop (also when nothing runs yet): an upload it was just starting is stopped too
+        if not wait:
+            self.bg.submit(self._cancel(job_id)).add_done_callback(lambda f: f.cancelled() or f.exception())
+            return
+        try:
+            self.bg.run(self._cancel(job_id), timeout)
+        except Exception as e:
+            log.warning(f"Cancelling an upload: {e}")
 
     def pause(self, job_ids: List[str]) -> None:
         """Stops these uploads where they are (sent pieces are kept) until resumed."""
@@ -280,6 +285,9 @@ class Uploads:
                 pass
 
     async def _run(self, job: Job) -> None:
+        if self.jobs.get(job.id) is not job:  # cancelled just as it was being started
+            self.tasks.pop(job.id, None)
+            return
         try:
             file = await self._upload(job)
         except asyncio.CancelledError:

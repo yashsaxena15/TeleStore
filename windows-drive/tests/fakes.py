@@ -1,6 +1,7 @@
 """An in-memory TeleStore server and Telegram channel, behaving like the real ones where the drive
 depends on it (paths, Trash, Starred, /direct/prepare and /direct/complete's exact caption check)."""
 
+import asyncio
 import itertools
 import math
 import threading
@@ -18,6 +19,10 @@ class FakeTelegram:
         self.reads = 0  # read() calls (each is one trip to Telegram)
         self.read_bytes = 0
         self.fail_reads = False
+        self.pieces = []  # (message, piece) asked for by streams
+        self.piece_delay = 0.0
+        self.fail_pieces = False
+        self.in_flight = self.most_in_flight = 0
         self.sent = []
         self.client = object()
 
@@ -41,6 +46,21 @@ class FakeTelegram:
             raise ConnectionError("no network")
         self.reads += 1
         data = self.messages[message_id][0][start:end + 1]
+        self.read_bytes += len(data)
+        return data
+
+    async def piece(self, chat_id, message_id, index):
+        """One 1 MB piece, as a stream asks for it (counted in pieces, not reads)."""
+        if self.fail_reads or self.fail_pieces:
+            raise ConnectionError("no network")
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(self.piece_delay)
+        finally:
+            self.in_flight -= 1
+        self.pieces.append((message_id, index))
+        data = self.messages[message_id][0][index * 1024 * 1024:(index + 1) * 1024 * 1024]
         self.read_bytes += len(data)
         return data
 
