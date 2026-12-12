@@ -94,6 +94,11 @@ class FakeServer:
     def lock(self, fids):
         self.locked.update(fids)
 
+    def final(self, fid):
+        """A photo as Photos shows it: what came with its upload, then what was set on it later."""
+        f = self.files[fid]
+        return {"taken_at": f["taken_at"], "device_folder": f["device_folder"], **self.meta.get(fid, {})}
+
     def by_name(self, name):
         return [(fid, f) for fid, f in self.files.items() if f["name"] == name]
 
@@ -142,8 +147,9 @@ def test_a_photo_in_a_year_folder_an_album_and_the_archive_is_uploaded_once_with
     }
     server, summary, counts, _ = run(tmp_path, files)
     [(fid, f)] = server.by_name("IMG_1.jpg")
-    assert f["data"] == PHOTO and f["taken_at"] == "2023-11-14T22:13:20" and f["device_folder"] == "Camera"
-    assert server.meta[fid] == {"favorite": True, "archived": True, "caption": "Diwali", "latitude": 23.2, "longitude": 72.6}
+    assert f["data"] == PHOTO
+    assert server.final(fid) == {"taken_at": "2023-11-14T22:13:20", "device_folder": "Camera", "favorite": True,
+                                 "archived": True, "caption": "Diwali", "latitude": 23.2, "longitude": 72.6}
     assert server.album("Jaipur trip") == [fid]
     assert summary["to_import"] == 1 and summary["files_in_zips"] == 3 and summary["without_json"] == 0
     assert counts == {"done": 1}
@@ -173,7 +179,7 @@ def test_numbered_copies_edited_photos_and_motion_photo_videos_find_their_json(t
         "Photos from 2025/PXL_1.MP.jpg.supplemental-metadata.json": sidecar("PXL_1.MP.jpg", ts=1650000000),
     }
     server, summary, _, _ = run(tmp_path, files)
-    taken = {f["name"]: f["taken_at"] for f in server.files.values()}
+    taken = {f["name"]: server.final(fid)["taken_at"] for fid, f in server.files.items()}
     assert taken == {
         "IMG(1).jpg": "2020-09-13T12:26:40", "IMG.jpg": "2017-07-14T02:40:00", "IMG-edited.jpg": "2017-07-14T02:40:00",
         "PXL_1.MP.mp4": "2022-04-15T05:20:00", "PXL_1.MP.jpg": "2022-04-15T05:20:00",
@@ -190,7 +196,7 @@ def test_photos_the_phone_already_backed_up_get_googles_details_but_arent_upload
     server = FakeServer(existing={"PXL_9.jpg": b"p" * 12})
     server, _, counts, _ = run(tmp_path, files, server)
     [(fid, f)] = server.by_name("PXL_9.jpg")
-    assert f["device_folder"] == "Camera" and server.meta[fid] == {"favorite": True}  # its own place stays
+    assert server.final(fid) == {"taken_at": None, "device_folder": "Camera", "favorite": True}  # its own date and place stay
     assert server.album("Wardrobe") == [fid] and counts == {"done": 1}
 
 
@@ -203,6 +209,24 @@ def test_a_second_run_continues_and_uploads_nothing_twice(tmp_path):
         state.mark(row["key"], "uploading")
     again = ti.Importer(ti.LocalSource(str(tmp_path / "zips")), state, FakeApi(server), poll=0).run()
     assert len(server.files) == 6 and again == {"done": 6}
+
+
+def test_a_json_in_a_later_zip_than_its_photo_still_lands(tmp_path):
+    zips = tmp_path / "zips"
+    zips.mkdir()
+    with zipfile.ZipFile(zips / "takeout-001.zip", "w") as z:
+        z.writestr(f"{GP}/Photos from 2024/late.jpg", b"L" * 30)
+    with zipfile.ZipFile(zips / "takeout-002.zip", "w") as z:
+        z.writestr(f"{GP}/Photos from 2024/late.jpg.supplemental-metadata.json",
+                   sidecar("late.jpg", favorited=True, googlePhotosOrigin={"mobileUpload": {"deviceFolder": {"localFolderName": "WhatsApp Images"}}}))
+    state = ti.State(str(tmp_path / "state.db"))
+    server = FakeServer()
+    counts = ti.Importer(ti.LocalSource(str(zips)), state, FakeApi(server), streams=1, poll=0).run() if ti.scan(
+        ti.LocalSource(str(zips)), state) else None
+    [(fid, f)] = server.by_name("late.jpg")
+    assert f["taken_at"] is None  # not known yet when it was uploaded
+    assert server.final(fid) == {"taken_at": "2023-11-14T22:13:20", "device_folder": "WhatsApp Images", "favorite": True}
+    assert counts == {"done": 1}
 
 
 def test_a_damaged_file_fails_alone(tmp_path, monkeypatch):
