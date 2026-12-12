@@ -470,7 +470,7 @@ private suspend fun saveCopy(context: Context, container: AppContainer, source: 
         }
         return "on this phone"
     }
-    val folder = source.item?.path ?: (container.backup.settings.value.destination.trimEnd('/') + "/Edited")
+    val folder = source.item?.path ?: container.backup.settings.value.destination
     container.api().createFolderPath(folder)
     container.transfers.upload(listOf(PickedFile(Uri.fromFile(file), file.name, file.length())), folder)
     return "in TeleStore (uploading, see Transfers)"

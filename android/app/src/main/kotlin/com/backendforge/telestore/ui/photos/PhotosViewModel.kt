@@ -30,7 +30,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** An album in "Add to album": its name, folder path, and newest photo (once loaded). */
-data class AlbumChoice(val name: String, val path: String, val cover: FileItem?)
+/** One of your albums, for "Add to album" ([id]: the album's). */
+data class AlbumChoice(val name: String, val id: String, val cover: FileItem?)
 
 data class PhotosState(
     /** The backed-up photos loaded so far (server pages). */
@@ -120,7 +121,7 @@ class PhotosViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(loading = true, error = null) }
         job = viewModelScope.launch {
             try {
-                // Only the phone backup folder (and its album folders), not every photo in the account
+                // Only Photos' library, not every photo in the account
                 val page = container.api().listFiles(
                     path = "all", page = s.page + 1, pageSize = 200, sortBy = SortBy.TAKEN, ascending = false,
                     mediaOnly = true, under = container.backup.settings.value.destination,
@@ -226,16 +227,16 @@ class PhotosViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    /** "New album" from +: a folder in the backup folder (where the albums are); [onMade] gets its path. */
+    /** "New album" from +: an empty album; [onMade] gets its id (PhotoLibrary.albumRef). */
     fun newAlbum(name: String, onMade: (String) -> Unit) {
-        val clean = name.trim().replace('/', '-')
+        val clean = name.trim()
         if (clean.isEmpty()) return
-        val path = container.backup.settings.value.destination.trimEnd('/') + "/" + clean
         viewModelScope.launch {
             try {
-                container.api().createFolderPath(path)
-                _state.update { it.copy(message = "Album \"$clean\" created") }
-                onMade(path)
+                val made = container.api().createAlbum(clean)
+                _state.update { it.copy(message = "Album \"${made.name}\" created") }
+                loadAlbums(force = true)
+                onMade(com.backendforge.telestore.core.PhotoLibrary.albumRef(made.id))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -244,10 +245,10 @@ class PhotosViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    /** "Upload from phone" from +: the picked photos go to Uploads in the backup folder, so they show here. */
+    /** "Upload from phone" from +: the picked photos go into Photos' library, so they show here. */
     fun uploadFromPhone(uris: List<android.net.Uri>) {
         if (uris.isEmpty()) return
-        val folder = container.backup.settings.value.destination.trimEnd('/') + "/Uploads"
+        val folder = container.backup.settings.value.destination
         viewModelScope.launch {
             try {
                 container.api().createFolderPath(folder)
@@ -301,22 +302,14 @@ class PhotosViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(selected = emptySet(), message = "Downloading ${items.size} item${if (items.size != 1) "s" else ""}. See Transfers.") }
     }
 
-    /** The albums (folders in the backup folder) with their newest photo, for "Add to album". */
-    fun loadAlbums() {
-        if (albumsJob?.isActive == true) return
+    /** Your albums with their newest photo, for "Add to album". */
+    fun loadAlbums(force: Boolean = false) {
+        if (albumsJob?.isActive == true && !force) return
+        albumsJob?.cancel()
         albumsJob = viewModelScope.launch {
             try {
-                val dest = container.backup.settings.value.destination
-                val folders = container.api().listFiles(path = dest, pageSize = 200).files.filter { it.isFolder }
-                val base = folders.map { AlbumChoice(it.name, com.backendforge.telestore.core.FolderPaths.childPath(it), null) }
-                _state.update { it.copy(albums = base) }
-                // Covers one by one (a dozen at most), each showing as it arrives
-                base.take(12).forEach { album ->
-                    val cover = runCatching {
-                        container.api().listFiles(path = "all", pageSize = 1, sortBy = SortBy.TAKEN, ascending = false, mediaOnly = true, under = album.path).files.firstOrNull()
-                    }.getOrNull() ?: return@forEach
-                    _state.update { s -> s.copy(albums = s.albums.map { if (it.path == album.path) it.copy(cover = cover) else it }) }
-                }
+                val albums = container.api().photoAlbums().albums.map { AlbumChoice(it.name, it.id, it.cover) }
+                _state.update { it.copy(albums = albums) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -326,36 +319,28 @@ class PhotosViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     /**
-     * Moves the selected photos that are in TeleStore into the album (a move, not a copy: the
-     * albums are inside the backup folder, so a copy would show twice in Photos).
+     * Adds the selected photos that are in TeleStore to the album [id] (it's a list: nothing moves,
+     * and a photo can be in many albums).
      */
-    fun addSelectedToAlbum(path: String, name: String) {
+    fun addSelectedToAlbum(id: String, name: String) {
         val entries = selectedEntries()
-        val items = entries.mapNotNull { it.server }.filter { it.path.trimEnd('/') != path.trimEnd('/') }
+        val items = entries.mapNotNull { it.server }
         val notInTeleStore = entries.count { it.server == null }
+        val albumId = com.backendforge.telestore.core.PhotoLibrary.albumId(id) ?: id
         _state.update { it.copy(selected = emptySet()) }
         viewModelScope.launch {
-            var moved = 0
-            var error: String? = null
-            for (item in items) {
-                try {
-                    container.api().move(item, path)
-                    moved++
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    error = error ?: (e as? ApiException)?.message ?: e.message
-                }
+            val message = try {
+                val added = if (items.isEmpty()) 0 else container.api().addToAlbum(albumId, items)
+                if (added > 0) "Added $added to $name" else if (items.isEmpty()) "Nothing to add to $name" else "Already in $name"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Couldn't add to $name: ${(e as? ApiException)?.message ?: e.message}"
             }
             _state.update {
-                it.copy(
-                    message = buildString {
-                        append(if (moved > 0) "Added $moved to $name" else if (error == null) "Already in $name" else "Couldn't add to $name: $error")
-                        if (notInTeleStore > 0) append(". $notInTeleStore not backed up yet: back them up first")
-                    },
-                )
+                it.copy(message = message + if (notInTeleStore > 0) ". $notInTeleStore not backed up yet: back them up first" else "")
             }
-            if (moved > 0) refresh()
+            loadAlbums(force = true)
         }
     }
 

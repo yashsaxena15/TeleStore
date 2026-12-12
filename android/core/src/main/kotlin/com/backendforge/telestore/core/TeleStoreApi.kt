@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -90,6 +91,10 @@ class TeleStoreApi(
         mediaOnly: Boolean = false,
         /** With path "all": only files inside this /Home folder and its subfolders. */
         under: String? = null,
+        /** With path "all": only the photos and videos in this Photos album (its id). */
+        album: String? = null,
+        /** With path "all": only photos backed up from this phone folder ("Camera"). */
+        deviceFolder: String? = null,
     ): FilePage = get(
         url("files").newBuilder()
             .addQueryParameter("path", path)
@@ -100,6 +105,8 @@ class TeleStoreApi(
             .apply { query?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("q", it) } }
             .apply { (if (mediaOnly) "media" else kind?.wire)?.let { addQueryParameter("kind", it) } }
             .apply { under?.takeIf { it.isNotBlank() }?.let { addQueryParameter("under", it) } }
+            .apply { album?.takeIf { it.isNotBlank() }?.let { addQueryParameter("album", it) } }
+            .apply { deviceFolder?.takeIf { it.isNotBlank() }?.let { addQueryParameter("device_folder", it) } }
             .build()
     )
 
@@ -381,7 +388,9 @@ class TeleStoreApi(
         })
 
     /** Saves a file whose parts are in the storage channel ([messages]: part index to message id). */
-    suspend fun directComplete(folder: String, name: String, size: Long, messages: Map<Int, Long>, takenAt: String? = null): DirectSaved =
+    suspend fun directComplete(
+        folder: String, name: String, size: Long, messages: Map<Int, Long>, takenAt: String? = null, deviceFolder: String? = null,
+    ): DirectSaved =
         post(url("direct/complete"), buildJsonObject {
             put("path", folder)
             put("filename", name)
@@ -395,6 +404,7 @@ class TeleStoreApi(
                 }
             })
             takenAt?.let { put("taken_at", it) }
+            deviceFolder?.let { put("device_folder", it) }
         })
 
     suspend fun directLocate(fileId: String): DirectLocation =
@@ -413,7 +423,7 @@ class TeleStoreApi(
     /** With [shareId], [folder] is relative to that shared folder ("" is the folder itself) and the file goes to its owner. */
     suspend fun uploadInit(
         name: String, size: Long, folder: String, resumeId: String? = null, takenAt: String? = null, durationSeconds: Double? = null,
-        shareId: String? = null,
+        shareId: String? = null, deviceFolder: String? = null,
     ): UploadSession =
         post(url("files/upload/init"), buildJsonObject {
             put("filename", name)
@@ -423,6 +433,7 @@ class TeleStoreApi(
             resumeId?.let { put("resume_upload_id", it) }
             takenAt?.let { put("taken_at", it) }
             durationSeconds?.let { put("duration", it) }
+            deviceFolder?.let { put("device_folder", it) }
         })
 
     /** Tells the server a video's length (the phone knows it; older backups didn't send it). */
@@ -690,6 +701,41 @@ class TeleStoreApi(
         put("file_id", item.id)
         put("liked", liked)
     }).liked
+
+    // ── Photos' albums (lists of photos in the library; see PhotoAlbums.kt) ─────
+    /** Your albums (A to Z) and the phone folders photos were backed up from. */
+    suspend fun photoAlbums(): PhotoAlbums = get(url("photos/albums"))
+
+    suspend fun createAlbum(name: String, items: List<FileItem> = emptyList()): NewAlbum = post(url("photos/albums"), buildJsonObject {
+        put("name", name.trim())
+        if (items.isNotEmpty()) put("file_ids", fileIds(items))
+    })
+
+    suspend fun renameAlbum(id: String, name: String) {
+        call<JsonObject>(Request.Builder().url(albumUrl(id)).patch(buildJsonObject { put("name", name.trim()) }.toString().toRequestBody(JSON)).build())
+    }
+
+    /** The album goes; its photos stay in Photos. */
+    suspend fun deleteAlbum(id: String) {
+        call<JsonObject>(Request.Builder().url(albumUrl(id)).delete().build())
+    }
+
+    /** Adds to the album (nothing moves); how many weren't in it yet. */
+    suspend fun addToAlbum(id: String, items: List<FileItem>): Int =
+        post<JsonObject>(albumUrl(id, "add"), buildJsonObject { put("file_ids", fileIds(items)) })["added"]?.jsonPrimitive?.intOrNull ?: 0
+
+    /** Out of the album only: they stay in Photos. */
+    suspend fun removeFromAlbum(id: String, items: List<FileItem>): Int =
+        post<JsonObject>(albumUrl(id, "remove"), buildJsonObject { put("file_ids", fileIds(items)) })["removed"]?.jsonPrimitive?.intOrNull ?: 0
+
+    /** For the backup: which of [items] (name to size) are in the library already, in the same order. */
+    suspend fun inLibrary(items: List<Pair<String, Long>>): List<Boolean> =
+        post<JsonObject>(url("photos/library/exists"), buildJsonObject {
+            put("items", JsonArray(items.map { (name, size) -> buildJsonObject { put("name", name); put("size", size) } }))
+        })["exists"]?.let { it as? JsonArray }?.map { it.jsonPrimitive.booleanOrNull == true } ?: items.map { false }
+
+    private fun albumUrl(id: String, rest: String? = null): HttpUrl =
+        url("photos/albums").newBuilder().addPathSegment(id).apply { if (rest != null) addPathSegment(rest) }.build()
 
     private fun playlistUrl(id: String, rest: String? = null): HttpUrl =
         url("files/playlists").newBuilder().addPathSegment(id).apply { if (rest != null) addPathSegments(rest) }.build()

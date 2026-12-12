@@ -125,6 +125,8 @@ class DirectUploader(
      * be read at any position; a front-to-back stream always goes one part after another.
      */
     private val parallel: Int = 1,
+    /** The phone folder a backed-up photo comes from ("Camera"). */
+    private val deviceFolder: String? = null,
 ) {
     suspend fun upload(): String? {
         require(size > 0) { "Empty files can't be uploaded." }
@@ -158,7 +160,7 @@ class DirectUploader(
         }
         onSaving()
         return try {
-            api.directComplete(plan.path, plan.fileName, size, messages.toSortedMap(), takenAt).file?.id
+            api.directComplete(plan.path, plan.fileName, size, messages.toSortedMap(), takenAt, deviceFolder).file?.id
         } catch (e: ApiException) {
             if (e.status == 409) null else throw e // 409: saved already (the app stopped right after saving it)
         }

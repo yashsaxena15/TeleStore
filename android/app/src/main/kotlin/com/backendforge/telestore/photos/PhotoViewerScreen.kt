@@ -122,7 +122,6 @@ import coil3.compose.AsyncImage
 import com.backendforge.telestore.player.PlayerMemory
 import com.backendforge.telestore.core.ApiException
 import com.backendforge.telestore.core.FileItem
-import com.backendforge.telestore.core.FolderPaths
 import com.backendforge.telestore.core.PhotoCollection
 import com.backendforge.telestore.core.PhotoHeadings
 import com.backendforge.telestore.core.TeleStoreApi
@@ -473,12 +472,11 @@ fun PhotoViewerScreen(
                     replace(source, source.copy(item = favourite(item, !now)))
                 }
             },
-            onAlbum = { name, path ->
+            onAlbum = { name, id ->
                 addTo = null
                 serverAction(source) { item ->
-                    api.move(item, path)
-                    replace(source, source.copy(item = item.copy(path = path)))
-                    toast("Added to $name")
+                    // An album is a list: the photo stays where it is (and in its other albums)
+                    toast(if (api.addToAlbum(id, listOf(item)) > 0) "Added to $name" else "Already in $name")
                 }
             },
             onDismiss = { addTo = null },
@@ -552,14 +550,14 @@ private fun BarAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     }
 }
 
-/** "Add to": Favourites, or one of the albums (folders in the backup folder). */
+/** "Add to": Favourites, or one of your albums ([onAlbum] gets its name and id). */
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddToSheet(container: AppContainer, starred: Boolean, onFavourite: () -> Unit, onAlbum: (String, String) -> Unit, onDismiss: () -> Unit) {
-    var albums by remember { mutableStateOf<List<FileItem>?>(null) }
+    var albums by remember { mutableStateOf<List<com.backendforge.telestore.core.PhotoAlbum>?>(null) }
     LaunchedEffect(Unit) {
         albums = try {
-            container.api().listFiles(path = container.backup.settings.value.destination, pageSize = 200).files.filter { it.isFolder }
+            container.api().photoAlbums().albums
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -573,7 +571,7 @@ private fun AddToSheet(container: AppContainer, starred: Boolean, onFavourite: (
             item { Text("Albums", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp)) }
             val list = albums
             if (list == null) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp)) } }
-            else items(list, key = { it.id }) { folder -> SheetLine(Icons.Outlined.PhotoAlbum, folder.name) { onAlbum(folder.name, FolderPaths.childPath(folder)) } }
+            else items(list, key = { it.id }) { album -> SheetLine(Icons.Outlined.PhotoAlbum, album.name) { onAlbum(album.name, album.id) } }
         }
     }
 }

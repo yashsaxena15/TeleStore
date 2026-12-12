@@ -126,8 +126,8 @@ class TeleStoreApiTest {
     fun `photos can be limited to one folder`() = runTest {
         server.enqueue(json("""{"files":[]}"""))
         server.enqueue(json("""{"files":[]}"""))
-        api.listFiles(path = "all", mediaOnly = true, under = "/Home/Phone Backup")
-        assertEquals("/Home/Phone Backup", server.takeRequest().requestUrl!!.queryParameter("under"))
+        api.listFiles(path = "all", mediaOnly = true, under = "/Home/TeleStore Photos")
+        assertEquals("/Home/TeleStore Photos", server.takeRequest().requestUrl!!.queryParameter("under"))
         api.listFiles(path = "all", mediaOnly = true, under = " ")
         assertNull(server.takeRequest().requestUrl!!.queryParameter("under"))
     }
