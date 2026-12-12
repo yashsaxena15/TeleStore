@@ -5,12 +5,14 @@ from typing import List, Optional
 from urllib.parse import quote
 
 import requests
+import requests.adapters
 
 from telestore_drive import __version__
 
 TOKEN_HEADER = "X-Auth-Token"
 DEVICE = "windows"
 PAGE = 500  # the server's largest page
+POOL = 32  # connections to the server kept open at once
 
 
 class ApiError(Exception):
@@ -38,6 +40,10 @@ class TeleStoreApi:
         self.token = token
         self.timeout = timeout
         self.http = requests.Session()
+        # File Explorer opens many folders at once: room for that many connections (10 by default)
+        adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=POOL)
+        self.http.mount("https://", adapter)
+        self.http.mount("http://", adapter)
         self.http.headers["User-Agent"] = f"TeleStore-Drive/{__version__}"
 
     def _call(self, method: str, path: str, **kw):

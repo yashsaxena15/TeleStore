@@ -9,11 +9,11 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMenu, QProgressBar, QPushButton, QSpinBox, QTabWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from telestore_drive import __version__, autostart
+from telestore_drive import __version__, autostart, logs
 from telestore_drive.mount import free_letters
 from telestore_drive.uploads import DONE, FAILED, PAUSED, SAVING, UPLOADING, WAITING, eta_text, group_stats
 from telestore_drive.ui.dialogs import note
@@ -339,6 +339,7 @@ class NotificationsTab(QWidget):
 class SettingsTab(QWidget):
     changed = Signal(str)  # what changed: telegram, signout, restart, update
     tested = Signal(str)  # the speed test's result (sent from its thread)
+    log_sent = Signal(str)  # what Send to TeleStore did (sent from its thread)
 
     def __init__(self, service, settings):
         super().__init__()
@@ -408,6 +409,26 @@ class SettingsTab(QWidget):
         test_row.addWidget(self.test_button)
         test_row.addWidget(self.test_result, 1)
 
+        view_log = QPushButton("View")
+        view_log.setToolTip("The drive's log, kept up to date while it's open")
+        view_log.clicked.connect(self._view_log)
+        copy_log = QPushButton("Copy last 30 min")
+        copy_log.setToolTip("Copies what the drive logged in the last 30 minutes, ready to paste")
+        copy_log.clicked.connect(self._copy_log)
+        self.send_log = QPushButton("Send to TeleStore")
+        self.send_log.setToolTip("Uploads the whole log to the \"TeleStore Drive Logs\" folder in TeleStore")
+        self.send_log.clicked.connect(self._send_log)
+        log_folder = QPushButton("Open folder")
+        log_folder.clicked.connect(lambda: open_folder(os.path.dirname(logs.log_path())))
+        self.log_result = QLabel()
+        self.log_result.setWordWrap(True)
+        self.log_sent.connect(self._log_sent)
+        log_row = QHBoxLayout()
+        for button in (view_log, copy_log, self.send_log, log_folder):
+            log_row.addWidget(button)
+        log_row.addStretch()
+        self.log_window = None
+
         self.startup = QCheckBox("Start TeleStore Drive when Windows starts")
         self.startup.setChecked(settings.start_with_windows)
         self.startup.setEnabled(autostart.available())
@@ -437,6 +458,8 @@ class SettingsTab(QWidget):
         form.addRow("Keep on this PC", cache_row)
         form.addRow("Upload speed", speed_row)
         form.addRow("Download speed", test_row)
+        form.addRow("Log", log_row)
+        form.addRow("", self.log_result)
         form.addRow("", self.startup)
         form.addRow("Updates", self.updates)
         form.addRow("", update_row)
@@ -477,6 +500,33 @@ class SettingsTab(QWidget):
     def _tested(self, text: str) -> None:
         self.test_button.setEnabled(True)
         self.test_result.setText(text)
+
+    def _view_log(self) -> None:
+        from telestore_drive.ui.logview import LogWindow
+        if self.log_window is None or not self.log_window.isVisible():
+            self.log_window = LogWindow(self)
+        self.log_window.show()
+        self.log_window.raise_()
+        self.log_window.activateWindow()
+
+    def _copy_log(self) -> None:
+        text = logs.since(30)
+        if not text:
+            self.log_result.setText("Nothing was logged in the last 30 minutes.")
+            return
+        QApplication.clipboard().setText(text)
+        self.log_result.setText(f"Copied {len(text.splitlines())} lines from the last 30 minutes: paste them "
+                                "where you need them.")
+
+    def _send_log(self) -> None:
+        self.send_log.setEnabled(False)
+        self.log_result.setText("Gathering the log…")
+        threading.Thread(target=lambda: self.log_sent.emit(self.service.send_logs()), name="send-log",
+                         daemon=True).start()
+
+    def _log_sent(self, text: str) -> None:
+        self.send_log.setEnabled(True)
+        self.log_result.setText(text)
 
     def _letter(self) -> None:
         letter = self.letter.currentData()

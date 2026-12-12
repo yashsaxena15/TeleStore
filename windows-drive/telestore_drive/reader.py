@@ -6,9 +6,12 @@ come from Telegram with your own account, in 1 MB blocks that are kept in the Bl
 A file read in order (a copy, a video playing) streams the way Telegram's own apps download: a Stream
 keeps up to STREAM_DEPTH pieces in flight, always ahead of where the file is being read, so Telegram
 never waits for File Explorer and File Explorer seldom waits for Telegram. How far ahead it goes
-grows with what has been read (a thumbnail, which reads only the start, doesn't pull the whole file).
+grows with what has been read: File Explorer peeks at the start of every video in a folder it shows
+(for thumbnails and lengths), and those peeks fetch only a couple of blocks, so the file being
+copied keeps most of the connections. The block the reader is waiting for goes ahead of read-ahead.
 A jump (seeking in a video) fetches only what's needed there, and a stream starts again from there
-if reading carries on in order.
+if reading carries on in order. Each file read from Telegram leaves one line in the log saying how
+fast it came.
 """
 
 import asyncio
@@ -24,8 +27,11 @@ LOCATE_SECONDS = 600
 AHEAD_RANDOM = 2  # blocks fetched for a read that jumped somewhere
 NEAR = 16  # blocks: a read this close to where the last one ended still counts as "in order"
 STREAM_DEPTH = 24  # pieces in flight for one file being read in order
-STREAM_AHEAD_MIN = 8  # blocks fetched ahead of the reader at first...
+STREAM_AHEAD_FIRST = 2  # blocks fetched ahead of the reader at first (a peek gets no more)...
 STREAM_AHEAD_MAX = 96  # ...growing with what it reads, up to this
+STREAM_AHEAD_MIN = 8  # blocks near the reader that count as "ahead" (see _keep_streaming)
+SUMMARY_MIN = 8 * BLOCK  # a stream that brought at least this much says how fast in the log
+WARN_AGAIN = 300  # seconds before the same file's read failure is logged again
 STREAM_IDLE = 15  # seconds without the reader moving on before its stream stops
 BIG_ENOUGH = 10 * BLOCK  # files at least this big can be used for the speed test
 READ_TIMEOUT = 180
@@ -53,11 +59,13 @@ class Stream:
         self.wake: Optional[asyncio.Event] = None
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.future = None  # run() on the background loop
+        self.got = 0  # bytes brought, for the line in the log
+        self.began = time.monotonic()
 
     def ahead(self) -> int:
         """Blocks to keep ahead of the reader: a few at first, more the longer it reads in order."""
         room = max(STREAM_AHEAD_MIN, self.reader.cache.limit // BLOCK // 4)  # never pushing out what's next
-        return min(STREAM_AHEAD_MAX, room, max(STREAM_AHEAD_MIN, 2 * (self.pos - self.start)))
+        return min(STREAM_AHEAD_MAX, room, max(STREAM_AHEAD_FIRST, 2 * (self.pos - self.start)))
 
     def near(self, block: int) -> bool:
         return not self.done and not self.stopping and self.pos - NEAR <= block <= self.pos + STREAM_AHEAD_MAX
@@ -123,10 +131,31 @@ class Stream:
                 await asyncio.gather(*self.flight.values(), return_exceptions=True)
             self.flight.clear()
             self.reader._note(fid, self.name, 0, -1)
+            self._summary()
+
+    def _summary(self) -> None:
+        if self.got < SUMMARY_MIN:
+            return  # a peek or a few blocks: not worth a line
+        took = max(0.1, time.monotonic() - self.began)
+        mb = self.got / BLOCK
+        where = ""
+        try:
+            dc = self.reader.account.dc_of(self.chat, self.message)
+            where = f", data centre {dc}" if dc else ""
+        except Exception:
+            pass
+        part = f" (part {self.index + 1})" if self.index else ""
+        log.info(f"Streamed {mb:.0f} MB of {self.name}{part} from Telegram in {took:.0f} s "
+                 f"({mb / took:.1f} MB/s){where}")
+
+    def _waited_for(self, block: int) -> bool:
+        """The reader is (about to be) waiting for [block]: it goes ahead of read-ahead."""
+        return block <= self.pos + 1
 
     async def _get(self, block: int) -> None:
-        data = await self.reader.account.piece(self.chat, self.message, block)
+        data = await self.reader.account.piece(self.chat, self.message, block, lambda: self._waited_for(block))
         if data:
+            self.got += len(data)
             # Written to disk off the loop: the loop keeps every connection's bytes moving meanwhile
             await asyncio.to_thread(self.reader.cache.put, self.file_id, self.index, block, data)
             self.reader._note(self.file_id, self.name, len(data))
@@ -159,6 +188,7 @@ class RemoteReader:
         self.fetching: Dict[str, int] = {}  # file id -> fetches and streams running now (for Transfers)
         self.streams: Dict[Tuple[str, int], Stream] = {}  # (file id, part) -> its stream
         self.last_big: Optional[Tuple[str, str]] = None  # (file id, name): the last big file read (speed test)
+        self.warned: Dict[str, float] = {}  # file id -> when its read failure was last logged
 
     def place(self, file_id: str) -> dict:
         known = self.places.get(file_id)
@@ -259,8 +289,11 @@ class RemoteReader:
             if stream is not None and stream.near(block):
                 stream.touch(block)
             elif any(not self.cache.has(file_id, index, b) for b in range(block, min(last, block + STREAM_AHEAD_MIN) + 1)):
-                self._stream(file_id, name, part, index, block).touch(block)
-            if last - block < STREAM_AHEAD_MIN and index + 1 < len(parts):
+                stream = self._stream(file_id, name, part, index, block)
+                stream.touch(block)
+            # The next part starts early only once this one is really streaming (not for a peek)
+            ahead = stream.ahead() if stream is not None else STREAM_AHEAD_MIN
+            if last - block < ahead and index + 1 < len(parts):
                 following = parts[index + 1]
                 with self.guard:
                     next_stream = self.streams.get((file_id, index + 1))
@@ -312,7 +345,10 @@ class RemoteReader:
             data = self.bg.run(self.account.read(int(part["chat_id"]), int(part["message_id"]), start, stop),
                                READ_TIMEOUT)
         except Exception as e:
-            log.warning(f"Reading {name} from Telegram failed: {type(e).__name__}: {e}")
+            now = time.monotonic()
+            if now - self.warned.get(file_id, -WARN_AGAIN) >= WARN_AGAIN:  # File Explorer asks again and again
+                self.warned[file_id] = now
+                log.warning(f"Reading {name} from Telegram failed: {type(e).__name__}: {e}")
             raise ReadError(f"Couldn't read {name} from Telegram: {e}") from e
         finally:
             self._note(file_id, name, 0, -1)

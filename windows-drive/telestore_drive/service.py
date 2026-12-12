@@ -11,7 +11,8 @@ import time
 from collections import deque
 from typing import Optional
 
-from telestore_drive import paths
+from telestore_drive import logs, paths
+from telestore_drive.api import ApiError
 from telestore_drive import telegram as tg
 from telestore_drive.background import Background
 from telestore_drive.blockcache import BlockCache
@@ -27,6 +28,8 @@ MB = 1024 ** 2
 RECONNECT_SECONDS = 30
 SPEED_TEST_PIECES = 64  # MB fetched by the speed test (at most)
 LOW_SPACE = 2 * GB  # warn when the cache folder's drive has less free
+LOG_PARENT, LOG_FOLDER_NAME = "/Home", "TeleStore Drive Logs"
+LOG_FOLDER = f"{LOG_PARENT}/{LOG_FOLDER_NAME}"  # where Settings → Log → Send to TeleStore puts the log
 
 
 def choose_cache_folder(wanted: str) -> tuple:
@@ -60,7 +63,7 @@ class DriveService:
         self.uploads = Uploads(api, self.account, self.bg, paths.path("uploads.json"), settings.parallel,
                                settings.speed_limit_kb, on_failed=self._failed)
         self.fs = DriveFS(api, self.tree, self.reader, self.uploads, self.staging, on_problem=self._problem)
-        self.uploads.on_done = self.fs.uploaded
+        self.uploads.on_done = self._uploaded
         self.mount: Optional[Mount] = None
         self.letter = ""
         self.telegram = "connecting"  # connecting, connected, signed out, or what's wrong
@@ -203,6 +206,35 @@ class DriveService:
         log.info(f"Speed test: {text}")
         return text
 
+    def send_logs(self) -> str:
+        """Uploads every log file, as one text file, to TeleStore's "TeleStore Drive Logs" folder (through
+        the upload queue, like a file copied into the drive). Says what happened."""
+        if self.telegram != "connected":
+            return "Telegram isn't connected, so the log can't be uploaded."
+        name = time.strftime("drive-log %Y-%m-%d %H-%M-%S.txt")
+        local = os.path.join(self.staging, f"log-{int(time.time() * 1000)}.txt")
+        try:
+            os.makedirs(self.staging, exist_ok=True)
+            size = logs.bundle(local)
+        except OSError as e:
+            return f"Couldn't gather the log: {e}"
+        try:
+            self.api.create_folder(LOG_FOLDER_NAME, LOG_PARENT)
+            self.tree.invalidate(LOG_PARENT)
+        except ApiError as e:
+            if e.status not in (400, 409):  # (it's there already)
+                _remove(local)
+                return f"Couldn't make the {LOG_FOLDER_NAME} folder: {e}"
+        self.uploads.add(local, LOG_FOLDER, name, size)
+        log.info(f"Sending the log to TeleStore as {LOG_FOLDER}/{name}")
+        return f"Uploading {name} to {LOG_FOLDER_NAME} in TeleStore (see Transfers)."
+
+    def _uploaded(self, job, file) -> None:
+        self.fs.uploaded(job, file)
+        if job.dest == LOG_FOLDER:  # a log sent from Settings: not a file of the drive's own
+            _remove(job.local)
+            self.tree.invalidate(LOG_FOLDER)
+
     def free_space(self) -> int:
         try:
             return shutil.disk_usage(self.cache_folder).free
@@ -234,3 +266,10 @@ class DriveService:
                 os.remove(paths.path(name))
             except OSError:
                 pass
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass

@@ -42,7 +42,7 @@ class _Session:
 def _reader(session, **kw):
     r = fd.FastReader(client=None, **kw)
 
-    async def one(dc_id):
+    async def one(dc_id, avoid=frozenset()):
         assert dc_id == 4
         return session
     r._session = one
@@ -273,7 +273,8 @@ def test_another_data_centre_gets_its_key_and_login_once_for_every_connection(mo
 
     async def go():
         for _ in range(8):
-            await r._session(4)  # the file's data centre (the account's own is 2)
+            session = await r._session(4)  # the file's data centre (the account's own is 2)
+            r.load[id(session)] = 1  # busy: the next piece gets a connection of its own
     asyncio.run(go())
     assert len(opened) == 8 and keys_made == [4]  # one key for all eight
     assert client.exports == 1 and sum(s.imports for s in opened) == 1

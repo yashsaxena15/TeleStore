@@ -13,7 +13,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QProgressDialog, QSystemTrayIcon
 
-from telestore_drive import APP_NAME, __version__, autostart, paths, secure_store, updates
+from telestore_drive import APP_NAME, __version__, autostart, logs, paths, secure_store, updates
 from telestore_drive import telegram as tg
 from telestore_drive.api import ApiError, TeleStoreApi
 from telestore_drive.mount import WINFSP_URL, winfsp_installed
@@ -32,8 +32,9 @@ log = logging.getLogger("telestore")
 
 
 def _logging() -> None:
-    handler = RotatingFileHandler(paths.path("drive.log"), maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    handler = RotatingFileHandler(logs.log_path(), maxBytes=5 * 1024 * 1024, backupCount=logs.OLD_LOGS, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    handler.addFilter(logs.Noise())
     root = logging.getLogger()
     root.addHandler(handler)
     root.setLevel(logging.INFO)

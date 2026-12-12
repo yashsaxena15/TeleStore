@@ -49,7 +49,7 @@ class FakeTelegram:
         self.read_bytes += len(data)
         return data
 
-    async def piece(self, chat_id, message_id, index):
+    async def piece(self, chat_id, message_id, index, urgent=False):
         """One 1 MB piece, as a stream asks for it (counted in pieces, not reads)."""
         if self.fail_reads or self.fail_pieces:
             raise ConnectionError("no network")

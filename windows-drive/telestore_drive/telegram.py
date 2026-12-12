@@ -15,6 +15,7 @@ from telestore_drive import __version__, fast_download, fast_upload, secure_stor
 log = logging.getLogger("telestore.telegram")
 SESSION_FILE = "telegram.session"
 PART_ATTEMPTS = 4
+MISSING_SECONDS = 300  # a message found without its file isn't asked for again for this long
 NO_FILE = ("This file's message in your storage channel has no file in it any more (it was deleted or "
            "changed in Telegram), so it can't be opened.")
 
@@ -117,6 +118,7 @@ class TelegramAccount:
         self.known_chats = set()
         self.fast: Optional[fast_download.FastReader] = None
         self.messages = {}  # (chat, message) -> message (its file reference)
+        self.missing = {}  # (chat, message) -> (when, why): messages found without their file
 
     @property
     def user_id(self) -> Optional[int]:
@@ -213,26 +215,40 @@ class TelegramAccount:
     async def _message(self, chat_id: int, message_id: int):
         key = (chat_id, message_id)
         if key not in self.messages:
+            known = self.missing.get(key)
+            if known and time.monotonic() - known[0] < MISSING_SECONDS:
+                raise TelegramError(known[1])  # File Explorer asks again and again: Telegram isn't
             await self.ensure_chat(chat_id)
             msg = await self.client.get_messages(chat_id, message_id)
+            why = None
             if not msg or getattr(msg, "empty", False):
-                raise TelegramError("That file's message isn't in your storage channel any more.")
-            if fast_download.media_of(msg) is None:
-                raise TelegramError(NO_FILE)
+                why = "That file's message isn't in your storage channel any more."
+            elif fast_download.media_of(msg) is None:
+                why = NO_FILE
+            if why:
+                self.missing[key] = (time.monotonic(), why)
+                raise TelegramError(why)
+            self.missing.pop(key, None)
             if len(self.messages) > 2000:
                 self.messages.clear()
             self.messages[key] = msg
         return self.messages[key]
 
-    async def piece(self, chat_id: int, message_id: int, index: int) -> bytes:
-        """Piece [index] of the file in one message (1 MB from index x 1 MB; the last one shorter)."""
+    def dc_of(self, chat_id: int, message_id: int) -> Optional[int]:
+        """The data centre the file in this message is kept in, if the message has been looked up."""
+        msg = self.messages.get((chat_id, message_id))
+        return fast_download.dc_of(msg) if msg is not None else None
+
+    async def piece(self, chat_id: int, message_id: int, index: int, urgent=False) -> bytes:
+        """Piece [index] of the file in one message (1 MB from index x 1 MB; the last one shorter).
+        [urgent]: someone is waiting for it right now."""
         if self.client is None:
             raise TelegramError("Telegram isn't connected.")
         if self.fast:
             for attempt in range(2):
                 msg = await self._message(chat_id, message_id)
                 try:
-                    return await self.fast.piece(msg, index)
+                    return await self.fast.piece(msg, index, urgent)
                 except fast_download.ReferenceExpired:
                     self.messages.pop((chat_id, message_id), None)  # fetch it again, with a new reference
                     if attempt:

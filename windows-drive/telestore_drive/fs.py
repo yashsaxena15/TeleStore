@@ -41,6 +41,7 @@ TB = 1024 ** 4
 GROUP_SECONDS = 120  # files copied within this long of each other into the same folder upload as one group
 STORAGE_SECONDS = 60
 SLOW_SECONDS = 2.0
+SAY_AGAIN = 300  # seconds before the same problem is reported again
 _slow_logged: Dict[str, float] = {}  # request -> when it was last logged as slow (at most every 10 s each)
 ACCMODE = getattr(os, "O_ACCMODE", 3)  # (Windows' os has no O_ACCMODE; WinFsp sends 0, 1 or 2)
 
@@ -111,6 +112,7 @@ class DriveFS:
         self.groups: Dict[str, dict] = {}  # recent groups: {id, name, root, last}; see _group
         self._storage = (0.0, None)
         self._storage_fetch = threading.Lock()
+        self._said: Dict[str, float] = {}  # problem -> when it was last reported
         self.uid = os.getuid() if hasattr(os, "getuid") else 0
         self.gid = os.getgid() if hasattr(os, "getgid") else 0
         os.makedirs(staging, exist_ok=True)
@@ -132,6 +134,12 @@ class DriveFS:
                 _remove(path)
 
     def _problem(self, text: str) -> None:
+        now = time.monotonic()
+        if now - self._said.get(text, -SAY_AGAIN) < SAY_AGAIN:
+            return  # File Explorer asks for a broken file again and again: once is enough
+        self._said[text] = now
+        if len(self._said) > 500:
+            self._said = {t: at for t, at in self._said.items() if now - at < SAY_AGAIN}
         log.warning(text)
         if self.on_problem:
             try:
