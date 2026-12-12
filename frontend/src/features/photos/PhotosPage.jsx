@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Archive, ArrowLeft, Check, Download, FolderInput, FolderPlus, Images, LayoutDashboard, LayoutGrid, Grid3x3, Layers, Library, Loader2,
-    Lock, LockOpen, MoreVertical, PlayCircle, Plus, RotateCcw, Share2, Star, Trash2, Upload, X,
+    ImageMinus, Lock, LockOpen, MoreVertical, Pencil, PlayCircle, Plus, RotateCcw, Share2, Star, Trash2, Upload, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -23,7 +23,7 @@ import { uploadManager } from "@/features/transfers/uploadManager";
 import { apiFileToFileItem } from "@/features/explorer/fileTypes";
 import { Thumbnail } from "@/features/explorer/Thumbnail";
 import {
-    bigger, comfortableRows, gridRows, groupByDay, groupByMonth, memories, monthLabel, monthTitle, PHOTOS_FOLDER, photosUnder, places, smaller,
+    bigger, comfortableRows, gridRows, groupByDay, groupByMonth, memories, monthLabel, monthTitle, PHOTOS_FOLDER, photosKey, photosSource, places, smaller,
     stacks, videoLength,
 } from "./timeline";
 import { usePhotosView } from "./photoView";
@@ -31,7 +31,7 @@ import { downloadItem, mediaUrl } from "./media";
 import { PhotosMenu } from "./PhotosMenu";
 import { PhotosViewer, AddToDialog } from "./PhotosViewer";
 import { PhotoEditor } from "./PhotoEditor";
-import { AlbumCover, AlbumsPage, Collections, useAlbums } from "./Collections";
+import { ALBUMS_KEY, AlbumCover, AlbumsPage, Collections, useAlbums } from "./Collections";
 import { LOCKED_STATUS_KEY, LockedPinPanel, useMoveToLocked } from "./LockedFolder";
 
 const PAGE_SIZE = 200;
@@ -158,17 +158,18 @@ const PhotosViewDialog = ({ open, onOpenChange, view, onChange }) => {
     </Dialog>);
 };
 
-const NewAlbumDialog = ({ open, onOpenChange, onCreate }) => {
+/** An album's name: a new album, or [initial] to rename one. */
+const NewAlbumDialog = ({ open, onOpenChange, onCreate, initial = "", title = "New album", action = "Create" }) => {
     const [name, setName] = useState("");
-    useEffect(() => { if (open) setName(""); }, [open]);
+    useEffect(() => { if (open) setName(initial); }, [open, initial]);
     return (<Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="gphotos sm:max-w-sm">
-        <DialogHeader><DialogTitle>New album</DialogTitle></DialogHeader>
-        <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) onCreate(name.trim().replace(/\//g, "-")); }}>
+        <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
+        <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) onCreate(name.trim()); }}>
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Album name" aria-label="Album name"/>
           <DialogFooter className="mt-4">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!name.trim()}>Create</Button>
+            <Button type="submit" disabled={!name.trim()}>{action}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -185,10 +186,12 @@ const TrashSheet = ({ count, onRestore, onDeleteForever }) => (<div className="a
   </div>);
 
 /** The sheet at the bottom while photos are selected: actions, then "Add to album" with covers. */
-const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDownload, onArchive, archived, onTrash, onLock, onAlbum, onNewAlbum }) => {
+const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDownload, onArchive, archived, onTrash, onLock, onAlbum, onNewAlbum, onRemoveFromAlbum }) => {
     const albums = useAlbums();
     const actions = [
-        [Share2, "Share", onShare], [Plus, "Add to album", onAddTo], [Star, allStarred ? "Unfavourite" : "Favourite", onFavourite],
+        [Share2, "Share", onShare], [Plus, "Add to album", onAddTo],
+        ...(onRemoveFromAlbum ? [[ImageMinus, "Remove from album", onRemoveFromAlbum]] : []),
+        [Star, allStarred ? "Unfavourite" : "Favourite", onFavourite],
         [Download, "Download", onDownload], [Archive, archived ? "Unarchive" : "Archive", onArchive], [Lock, "Move to Locked folder", onLock], [Trash2, "Trash", onTrash],
     ];
     return (<div className="absolute inset-x-0 bottom-0 z-20 rounded-t-[28px] bg-card shadow-2xl animate-in slide-in-from-bottom duration-200" role="toolbar" aria-label={`${count} selected`}>
@@ -209,9 +212,9 @@ const SelectionSheet = ({ count, onShare, onAddTo, onFavourite, allStarred, onDo
           <span className="w-28 h-28 rounded-2xl bg-muted grid place-items-center"><FolderPlus className="w-8 h-8 text-primary"/></span>
           <span className="block mt-1.5 text-sm">New album</span>
         </button>
-        {albums.data?.map((name) => (<button key={name} type="button" onClick={() => onAlbum(name)} className="shrink-0 w-28 text-left">
-            <AlbumCover name={name} className="w-28 h-28 rounded-2xl"/>
-            <span className="block mt-1.5 text-sm truncate">{name}</span>
+        {albums.data?.albums.map((a) => (<button key={a.id} type="button" onClick={() => onAlbum(a)} className="shrink-0 w-28 text-left" aria-label={`Add to ${a.name}`}>
+            <AlbumCover album={a} className="w-28 h-28 rounded-2xl"/>
+            <span className="block mt-1.5 text-sm truncate">{a.name}</span>
           </button>))}
       </div>
     </div>);
@@ -256,11 +259,14 @@ export const PhotosPage = () => {
     const [viewDialog, setViewDialog] = useState(false);
     const [newAlbum, setNewAlbum] = useState(null);
     const [addTo, setAddTo] = useState(false);
+    const [renaming, setRenaming] = useState(false);
+    const [confirmDeleteAlbum, setConfirmDeleteAlbum] = useState(false);
     const [width, setWidth] = useState(0);
     const scroller = useRef(null);
     const sentinel = useRef(null);
     const uploadInput = useRef(null);
-    const under = photosUnder(show);
+    const source = photosSource(show);
+    const inAlbum = show.kind === "album";
     const archive = show.kind === "archive";
     const inTrash = show.kind === "trash";
     const inLocked = show.kind === "locked";
@@ -273,9 +279,9 @@ export const PhotosPage = () => {
     const lockedStatus = useQuery({ queryKey: LOCKED_STATUS_KEY, queryFn: api.lockedStatus, enabled: inLocked, staleTime: 0 });
     const unlocked = Boolean(lockedStatus.data?.is_unlocked);
     const query = useInfiniteQuery({
-        queryKey: ["files", "photos", listPath || under],
+        queryKey: ["files", "photos", listPath || photosKey(show)],
         queryFn: async ({ pageParam }) => {
-            const res = list ? await api.fetchPhotosList(list.path, pageParam, PAGE_SIZE, list) : await api.fetchMedia(under, pageParam, PAGE_SIZE);
+            const res = list ? await api.fetchPhotosList(list.path, pageParam, PAGE_SIZE, list) : await api.fetchMedia(source.under, pageParam, PAGE_SIZE, source);
             return { files: (res.files || []).filter((f) => f.file_type !== "folder").map(apiFileToFileItem), pagination: res.pagination };
         },
         initialPageParam: 1,
@@ -464,20 +470,58 @@ export const PhotosPage = () => {
         clearSelection();
         refresh();
     };
-    const moveTo = (name) => bulk(`Added to ${name}:`, (i) => api.moveFile(i.id, `${PHOTOS_FOLDER}/${name}`));
+    // Albums are lists of photos: adding one doesn't move it, and it can be in many albums
+    const albumsChanged = () => queryClient.invalidateQueries({ queryKey: ALBUMS_KEY });
+    const addToAlbum = async (album) => {
+        const list = selectedItems();
+        try {
+            const res = await api.addToAlbum(album.id, list.map((i) => i.id));
+            const added = res?.added ?? list.length;
+            toast.success(added === 0 ? `Already in ${album.name}` : `Added to ${album.name}: ${added === 1 ? "1 item" : `${added} items`}`);
+        } catch (e) { toast.error(e.message || "Couldn't add them to the album."); }
+        clearSelection();
+        albumsChanged();
+    };
+    const removeFromAlbum = async () => {
+        const list = selectedItems();
+        try {
+            await api.removeFromAlbum(show.id, list.map((i) => i.id));
+            toast.success(`Removed from ${show.name}: ${list.length === 1 ? "1 item" : `${list.length} items`}. They're still in Photos.`);
+        } catch (e) { toast.error(e.message || "Couldn't remove them from the album."); }
+        clearSelection();
+        albumsChanged();
+        refresh();
+    };
     const createAlbum = async (name) => {
-        const moving = newAlbum?.withSelection;
+        const withSelection = newAlbum?.withSelection && selecting;
         setNewAlbum(null);
         try {
-            await api.createFolderPath(`${PHOTOS_FOLDER}/${name}`);
-            queryClient.invalidateQueries({ queryKey: ["photos"] });
-            if (moving && selecting) await moveTo(name);
-            else { toast.success(`Album "${name}" created`); changeShow({ kind: "album", name }); }
+            const made = await api.createAlbum(name, withSelection ? selectedItems().map((i) => i.id) : []);
+            albumsChanged();
+            if (withSelection) { toast.success(`Added to ${made.name}: ${made.count === 1 ? "1 item" : `${made.count} items`}`); clearSelection(); }
+            else { toast.success(`Album "${made.name}" created`); changeShow({ kind: "album", id: made.id, name: made.name }); }
         } catch (e) { toast.error(e.message || "Couldn't create the album."); }
+    };
+    const renameAlbum = async (name) => {
+        setRenaming(false);
+        try {
+            const res = await api.renameAlbum(show.id, name);
+            setShow({ ...show, name: res.name });
+            albumsChanged();
+        } catch (e) { toast.error(e.message || "Couldn't rename the album."); }
+    };
+    const deleteAlbum = async () => {
+        setConfirmDeleteAlbum(false);
+        try {
+            await api.deleteAlbum(show.id);
+            toast.success(`Album "${show.name}" deleted. Its photos are still in Photos.`);
+            albumsChanged();
+            changeShow({ kind: "albums" });
+        } catch (e) { toast.error(e.message || "Couldn't delete the album."); }
     };
     const upload = async (files) => {
         if (!files?.length) return;
-        const folder = `${PHOTOS_FOLDER}/Uploads`;
+        const folder = PHOTOS_FOLDER;
         try {
             await api.createFolderPath(folder);
             [...files].forEach((f) => uploadManager.addUpload(f, folder));
@@ -509,7 +553,7 @@ export const PhotosPage = () => {
         </div>);
     }
 
-    const title = show.kind === "album" ? show.name : VIEW_TITLES[show.kind];
+    const title = show.kind === "album" || show.kind === "folder" ? show.name : VIEW_TITLES[show.kind];
     const render = (tile, style) => (<Tile key={tile.items[0].id} tile={tile} style={style} selected={tile.items.every((i) => selected.has(i.id))} selecting={selecting} onOpen={open} onToggle={toggleTile}/>);
 
     return (<div className="gphotos flex-1 flex flex-col min-h-0 overflow-hidden relative bg-background text-foreground">
@@ -523,6 +567,15 @@ export const PhotosPage = () => {
               <h1 className="text-xl truncate">{title}</h1>
               {inTrash && items.length > 0 && (<Button variant="ghost" className="ml-auto text-primary" onClick={() => setConfirmForever({ all: true })}>Empty trash</Button>)}
               {inLocked && (<Button variant="ghost" className="ml-auto shrink-0 text-primary gap-2 px-3" aria-label="Lock" title="Lock" onClick={() => changeShow({ kind: "collections" })}><Lock className="w-4 h-4"/><span className="hidden sm:inline">Lock</span></Button>)}
+              {inAlbum && (<DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button type="button" className="w-10 h-10 grid place-items-center rounded-full hover:bg-muted" aria-label={`More for ${show.name}`}><MoreVertical className="w-5 h-5"/></button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="gphotos w-52">
+                    <DropdownMenuItem onSelect={() => setRenaming(true)} className="gap-3 py-2.5"><Pencil className="w-5 h-5"/>Rename album</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setConfirmDeleteAlbum(true)} className="gap-3 py-2.5 text-destructive"><Trash2 className="w-5 h-5"/>Delete album</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>)}
             </>) : (<h1 className="flex items-center gap-2.5 text-xl pl-2"><Images className="w-6 h-6 text-primary"/>Photos</h1>)}
           <span className="flex-1"/>
           <button type="button" onClick={() => changeShow({ kind: "collections" })} className="w-11 h-11 grid place-items-center rounded-full hover:bg-muted" aria-label="Collections" title="Collections"><Library className="w-6 h-6"/></button>
@@ -593,8 +646,21 @@ export const PhotosPage = () => {
           onArchive={() => batch(archive ? "Back in Photos:" : "Moved to Archive:", { archived: !archive })}
           onTrash={() => batch("Moved to Trash:", { trashed: true })}
           onLock={toLocked}
-          onAlbum={moveTo}
+          onAlbum={addToAlbum}
+          onRemoveFromAlbum={inAlbum ? removeFromAlbum : undefined}
           onNewAlbum={() => setNewAlbum({ withSelection: true })}/>)}
+
+      <Dialog open={confirmDeleteAlbum} onOpenChange={setConfirmDeleteAlbum}>
+        <DialogContent className="gphotos sm:max-w-md">
+          <DialogHeader><DialogTitle>Delete album?</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">“{show.name}” goes. Its photos and videos stay in Photos and in your other albums.</p>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setConfirmDeleteAlbum(false)}>Cancel</Button>
+            <Button type="button" variant="destructive" onClick={deleteAlbum}>Delete album</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <NewAlbumDialog open={renaming} onOpenChange={setRenaming} onCreate={renameAlbum} initial={show.name || ""} title="Rename album" action="Rename"/>
 
       <Dialog open={Boolean(confirmForever)} onOpenChange={(o) => !o && setConfirmForever(null)}>
         <DialogContent className="gphotos sm:max-w-md">
@@ -611,11 +677,11 @@ export const PhotosPage = () => {
         </DialogContent>
       </Dialog>
 
-      <AddToDialog open={addTo} onOpenChange={setAddTo} onAlbum={(name) => { setAddTo(false); moveTo(name); }}/>
+      <AddToDialog open={addTo} onOpenChange={setAddTo} onAlbum={(album) => { setAddTo(false); addToAlbum(album); }}/>
       <NewAlbumDialog open={Boolean(newAlbum)} onOpenChange={(o) => !o && setNewAlbum(null)} onCreate={createAlbum}/>
       <PhotosViewDialog open={viewDialog} onOpenChange={setViewDialog} view={view} onChange={setView}/>
       {lockedMove.dialog}
-      {viewer && (<PhotosViewer items={viewer.items} index={viewer.index} inTrash={inTrash} inLocked={inLocked}
+      {viewer && (<PhotosViewer items={viewer.items} index={viewer.index} inTrash={inTrash} inLocked={inLocked} album={inAlbum ? { id: show.id, name: show.name } : null}
           onClose={() => { setViewer(null); refresh(); }}
           onEdit={(item) => setEditing(item)}/>)}
       {editing && <PhotoEditor item={editing} onClose={(saved) => { setEditing(null); if (saved) refresh(); }}/>}

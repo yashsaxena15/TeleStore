@@ -240,7 +240,17 @@ export const api = {
     reorderPlaylist: (id, fileIds) => request(`/files/playlists/${encodeURIComponent(id)}/order`, { method: 'PUT', body: { file_ids: fileIds }, fallback: 'Failed to reorder the playlist' }),
     setLiked: (fileId, liked) => post('/files/playlists/like', { file_id: fileId, liked }, { fallback: 'Failed to update Liked music' }),
     // Photos: photos and videos in one folder tree (the phone backup), newest taken first
-    fetchMedia: (under, page, pageSize) => request('/files', { query: { path: 'all', kind: 'media', under, page, page_size: pageSize, sort_by: 'taken', sort_order: 'desc' }, timeout: 15000, fallback: 'Failed to fetch photos' }),
+    // Photos and videos, newest taken first: the library's ([under]), one album's ({ album: id }) or
+    // those backed up from one phone folder ({ deviceFolder: "Camera" })
+    fetchMedia: (under, page, pageSize, { album, deviceFolder } = {}) => request('/files', { query: { path: 'all', kind: 'media', under, album, device_folder: deviceFolder, page, page_size: pageSize, sort_by: 'taken', sort_order: 'desc' }, timeout: 15000, fallback: 'Failed to fetch photos' }),
+    // Photos' albums are lists of photos (a photo can be in many; out of an album it stays in Photos).
+    // fetchAlbums: { albums: [{ id, name, count, cover }], folders: [{ name, count, cover }] }
+    fetchAlbums: () => request('/photos/albums', { timeout: 15000, fallback: "Couldn't load your albums" }),
+    createAlbum: (name, fileIds = []) => post('/photos/albums', { name, file_ids: fileIds }, { fallback: "Couldn't create the album" }),
+    renameAlbum: (id, name) => patch(`/photos/albums/${encodeURIComponent(id)}`, { name }, { fallback: "Couldn't rename the album" }),
+    deleteAlbum: (id) => del(`/photos/albums/${encodeURIComponent(id)}`, { fallback: "Couldn't delete the album" }),
+    addToAlbum: (id, fileIds) => post(`/photos/albums/${encodeURIComponent(id)}/add`, { file_ids: fileIds }, { fallback: "Couldn't add them to the album" }),
+    removeFromAlbum: (id, fileIds) => post(`/photos/albums/${encodeURIComponent(id)}/remove`, { file_ids: fileIds }, { fallback: "Couldn't remove them from the album" }),
     // One of Photos' own lists: "photos/favorites", "archive", "photos/trash", "photos/videos",
     // "photos/recent" (sortBy "added") or "photos/locked" (403 while the Locked folder is locked)
     fetchPhotosList: (path, page, pageSize, { under, sortBy = 'taken' } = {}) => request('/files', { query: { path, under, page, page_size: pageSize, sort_by: sortBy, sort_order: 'desc' }, timeout: 15000, fallback: 'Failed to fetch photos' }),

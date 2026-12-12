@@ -217,10 +217,45 @@ const send = (res, code, body, type = "application/json") => {
 
 // Photos: the phone backup, newest taken first (one with a Telegram thumbnail, two without)
 const PHOTOS = [
-    { id: "ph1", file_name: "IMG_0003.HEIC", file_type: "document", file_size: 3_100_000, file_path: "/Home/Phone Backup/Camera", taken_at: new Date().toISOString(), modified_date: new Date().toISOString() },
-    { id: "ph2", file_name: "VID_0002.mp4", file_type: "document", file_size: 9_400_000, file_path: "/Home/Phone Backup/Camera", taken_at: new Date().toISOString(), modified_date: new Date().toISOString() },
-    { id: "ph3", file_name: "IMG_0001.jpg", file_type: "photo", thumbnail: "THUMB1", file_size: 2_000_000, file_path: "/Home/Phone Backup/Camera", taken_at: "2025-01-03T10:00:00", modified_date: "2026-10-01T10:00:00" },
+    { id: "ph1", file_name: "IMG_0003.HEIC", file_type: "document", file_size: 3_100_000, file_path: "/Home/TeleStore Photos", device_folder: "Camera", taken_at: new Date().toISOString(), modified_date: new Date().toISOString() },
+    { id: "ph2", file_name: "VID_0002.mp4", file_type: "document", file_size: 9_400_000, file_path: "/Home/TeleStore Photos", device_folder: "Camera", taken_at: new Date().toISOString(), modified_date: new Date().toISOString() },
+    { id: "ph3", file_name: "IMG_0001.jpg", file_type: "photo", thumbnail: "THUMB1", file_size: 2_000_000, file_path: "/Home/TeleStore Photos", device_folder: "Camera", taken_at: "2025-01-03T10:00:00", modified_date: "2026-10-01T10:00:00" },
 ];
+// Photos' albums: lists of photos (a photo in many; out of an album it stays in Photos)
+const freshAlbums = () => [{ id: "alb1", name: "Trip", file_ids: ["ph3"] }, { id: "alb2", name: "Wardrobe", file_ids: [] }];
+let ALBUMS = freshAlbums();
+const albumsRoute = (req, res, url, body) => {
+    const data = JSON.parse(body || "{}");
+    const [, , , id, action] = url.pathname.split("/");
+    const cover = (test) => { const list = photosWith((f) => !f.photo_trashed && test(f)); return { count: list.length, cover: list[0] ? withMarks(list[0]) : null }; };
+    if (req.method === "GET" && !id) {
+        return send(res, 200, {
+            albums: [...ALBUMS].sort((a, b) => a.name.localeCompare(b.name)).map((a) => ({ id: a.id, name: a.name, ...cover((f) => a.file_ids.includes(f.id)) })),
+            folders: [...new Set(PHOTOS.map((f) => f.device_folder).filter(Boolean))].map((name) => ({ name, ...cover((f) => !f.archived && f.device_folder === name) })),
+        });
+    }
+    requests.push({ method: req.method, path: url.pathname, body });
+    if (req.method === "POST" && !id) {
+        const album = { id: `alb${Date.now()}`, name: data.name, file_ids: [...(data.file_ids || [])] };
+        ALBUMS.push(album);
+        return send(res, 200, { id: album.id, name: album.name, count: album.file_ids.length });
+    }
+    const album = ALBUMS.find((a) => a.id === id);
+    if (!album) return send(res, 404, { detail: "That album isn't there any more." });
+    if (req.method === "PATCH") { album.name = data.name; return send(res, 200, { id, name: data.name }); }
+    if (req.method === "DELETE") { ALBUMS = ALBUMS.filter((a) => a !== album); return send(res, 200, { deleted: true }); }
+    if (action === "add") {
+        const fresh = data.file_ids.filter((f) => !album.file_ids.includes(f));
+        album.file_ids.push(...fresh);
+        return send(res, 200, { added: fresh.length });
+    }
+    if (action === "remove") {
+        const before = album.file_ids.length;
+        album.file_ids = album.file_ids.filter((f) => !data.file_ids.includes(f));
+        return send(res, 200, { removed: before - album.file_ids.length });
+    }
+    return send(res, 404, { detail: "Not found" });
+};
 // Photos' own flags (separate from Files' Starred and Trash): favourite, in Photos' Trash, or gone from Photos
 const PHOTO_FLAGS = new Map();
 const flagsOf = (id) => PHOTO_FLAGS.get(id) || {};
@@ -451,8 +486,9 @@ const listFiles = (url) => {
         : p === "photos/recent" ? photosWith(timeline).reverse()
         : p === "photos/trash" ? photosWith((f) => f.photo_trashed)
         : p === "archive" ? photosWith((f) => f.archived && !f.photo_trashed)
-        : p === "all" && under?.startsWith("/Home/Phone Backup") ? photosWith((f) => !f.photo_trashed && !f.archived && `${f.file_path}/`.startsWith(`${under}/`))
-        : p === "/Home/Phone Backup" ? [{ id: "alb1", file_name: "Camera", file_type: "folder", file_path: "/Home/Phone Backup" }, { id: "alb2", file_name: "WhatsApp Images", file_type: "folder", file_path: "/Home/Phone Backup" }]
+        : p === "all" && url.searchParams.get("album") ? photosWith((f) => !f.photo_trashed && (ALBUMS.find((a) => a.id === url.searchParams.get("album"))?.file_ids || []).includes(f.id))
+        : p === "all" && url.searchParams.get("device_folder") ? photosWith((f) => timeline(f) && f.device_folder === url.searchParams.get("device_folder"))
+        : p === "all" && under?.startsWith("/Home/TeleStore Photos") ? photosWith((f) => timeline(f) && `${f.file_path}/`.startsWith(`${under}/`))
             : (FOLDERS[p] || []);
     const page = Number(url.searchParams.get("page") || 1);
     // No page size means "All" in the pagination menu
@@ -654,6 +690,7 @@ http.createServer((req, res) => {
                 resetShares();
                 PHOTO_FLAGS.clear();
                 resetLocked();
+                ALBUMS = freshAlbums();
                 UNLOCK = null;
                 SERVER = { archives_enabled: true, cloud_enabled: false };
                 MACHINES = freshMachines();
@@ -662,6 +699,7 @@ http.createServer((req, res) => {
         }
         if (url.pathname.startsWith("/shares/") || url.pathname.startsWith("/share-links/")) return shareRoute(req, res, url, body);
         if (url.pathname.startsWith("/photos/locked/")) return lockedRoute(req, res, url, body);
+        if (url.pathname.startsWith("/photos/albums")) return albumsRoute(req, res, url, body);
         if (url.pathname === "/files" && url.searchParams.get("path") === "photos/locked" && !LOCKED.unlocked) return send(res, 403, { detail: "Unlock your Locked folder first." });
         if (url.pathname.startsWith("/files/playlists")) {
             if (req.method !== "GET") requests.push({ method: req.method, path: url.pathname, body });
