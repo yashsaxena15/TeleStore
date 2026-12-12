@@ -191,8 +191,8 @@ fun PhotosScreen(
     onAlbums: () -> Unit,
     onBackup: () -> Unit,
     onNotifications: () -> Unit,
-    /** Opens a folder (a new album) in Photos. */
-    onOpenFolder: (String) -> Unit,
+    /** Opens an album in Photos ([ref]: PhotoLibrary.albumRef), e.g. one just made. */
+    onOpenAlbum: (ref: String, name: String) -> Unit,
     /** The Files tab ("Import from Files"). */
     onOpenFiles: () -> Unit,
     /** The "Photos view" page (layout, stacks, other apps). */
@@ -528,7 +528,7 @@ fun PhotosScreen(
                     }
                     opener.shareMany(phone, server, mime)
                 },
-                onAddTo = { album -> vm.addSelectedToAlbum(album.path, album.name) },
+                onAddTo = { album -> vm.addSelectedToAlbum(album.id, album.name) },
                 onNewAlbum = { newAlbumForSelection = true },
                 onViewAllAlbums = { allAlbums = true },
                 onStar = vm::starSelected,
@@ -558,7 +558,7 @@ fun PhotosScreen(
     if (allAlbums) {
         AllAlbumsSheet(
             albums = state.albums,
-            onPick = { album -> allAlbums = false; vm.addSelectedToAlbum(album.path, album.name) },
+            onPick = { album -> allAlbums = false; vm.addSelectedToAlbum(album.id, album.name) },
             onNewAlbum = { allAlbums = false; newAlbumForSelection = true },
             onDismiss = { allAlbums = false },
         )
@@ -601,7 +601,7 @@ fun PhotosScreen(
         )
     }
     if (newAlbum) {
-        NewAlbumDialog(onCreate = { name -> newAlbum = false; vm.newAlbum(name, onOpenFolder) }, onDismiss = { newAlbum = false })
+        NewAlbumDialog(onCreate = { name -> newAlbum = false; vm.newAlbum(name) { ref -> onOpenAlbum(ref, name.trim()) } }, onDismiss = { newAlbum = false })
     }
 }
 
@@ -901,7 +901,7 @@ private fun SelectionSheet(
             }
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 item { AlbumCard(name = "New album", cover = null, api = api, icon = Icons.Outlined.Add) { if (inCloud) onNewAlbum() else onNeedsBackup() } }
-                items(albums, key = { it.path }) { album ->
+                items(albums, key = { it.id }) { album ->
                     AlbumCard(name = album.name, cover = album.cover, api = api, icon = Icons.Outlined.PhotoAlbum) { if (inCloud) onAddTo(album) else onNeedsBackup() }
                 }
             }
@@ -947,7 +947,7 @@ private fun AllAlbumsSheet(albums: List<AlbumChoice>, onPick: (AlbumChoice) -> U
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { Text("Add to album", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 24.dp, bottom = 8.dp)) }
             item { SheetRow(Icons.Outlined.Add, "New album", onClick = onNewAlbum) }
-            items(albums, key = { it.path }) { album -> SheetRow(Icons.Outlined.PhotoAlbum, album.name) { onPick(album) } }
+            items(albums, key = { it.id }) { album -> SheetRow(Icons.Outlined.PhotoAlbum, album.name) { onPick(album) } }
         }
     }
 }

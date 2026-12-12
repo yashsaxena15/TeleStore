@@ -28,8 +28,13 @@ class PhotoCollectionsTest {
     fun tearDown() = server.shutdown()
 
     @Test
-    fun `an album lists every photo in its folder, the others their own place`() {
-        assertEquals(PhotoListing("all", "/Home/Phone Backup/Camera", true), PhotoCollection.ALBUM.request("/Home/Phone Backup/Camera"))
+    fun `an album lists its photos in the library, a phone folder those backed up from it`() {
+        val lib = PhotoLibrary.FOLDER
+        assertEquals("/Home/TeleStore Photos", lib)
+        assertEquals(PhotoListing("all", lib, true, album = "a1"), PhotoCollection.ALBUM.request(PhotoLibrary.albumRef("a1")))
+        assertEquals(PhotoListing("all", lib, true, deviceFolder = "WhatsApp Images"), PhotoCollection.ALBUM.request(PhotoLibrary.phoneFolderRef("WhatsApp Images")))
+        assertEquals(null, PhotoLibrary.albumId(PhotoLibrary.phoneFolderRef("Camera")))
+        assertEquals(null, PhotoLibrary.phoneFolder("album:"))
         assertEquals("photos/favorites", PhotoCollection.FAVORITES.request(null).path)
         assertEquals("photos/trash", PhotoCollection.TRASH.request(null).path)
         assertEquals("archive", PhotoCollection.ARCHIVE.request(null).path)
@@ -51,6 +56,59 @@ class PhotoCollectionsTest {
         assertFalse(PhotoCollection.ARCHIVE.leaves(PhotoAction.FAVORITE))
         assertEquals(PhotoCollection.TRASH, PhotoCollection.of("trash"))
         assertEquals(PhotoCollection.ALBUM, PhotoCollection.of("nonsense"))
+    }
+
+    @Test
+    fun `albums are made, filled and emptied by id, and nothing moves`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"albums":[{"id":"a1","name":"Goa","count":3,"cover":{"id":"x","file_name":"x.jpg"}}],"folders":[{"name":"Camera","count":600}]}"""))
+        val all = api.photoAlbums()
+        assertEquals("Goa" to 3, all.albums.single().name to all.albums.single().count)
+        assertEquals("x", all.albums.single().cover?.id)
+        assertEquals("Camera" to 600, all.folders.single().name to all.folders.single().count)
+        assertEquals("/photos/albums", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setBody("""{"id":"a2","name":"Trip","count":1}"""))
+        assertEquals("a2", api.createAlbum(" Trip ", listOf(a)).id)
+        assertEquals("""{"name":"Trip","file_ids":["a"]}""", server.takeRequest().body.readUtf8())
+
+        server.enqueue(MockResponse().setBody("""{"added":1}"""))
+        assertEquals(1, api.addToAlbum("a2", listOf(a, b)))
+        val add = server.takeRequest()
+        assertEquals("POST" to "/photos/albums/a2/add", add.method to add.path)
+        assertEquals("""{"file_ids":["a","b"]}""", add.body.readUtf8())
+
+        server.enqueue(MockResponse().setBody("""{"removed":1}"""))
+        assertEquals(1, api.removeFromAlbum("a2", listOf(a)))
+        assertEquals("/photos/albums/a2/remove", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setBody("""{"id":"a2","name":"Goa 2"}"""))
+        api.renameAlbum("a2", "Goa 2")
+        val rename = server.takeRequest()
+        assertEquals("PATCH" to """{"name":"Goa 2"}""", rename.method to rename.body.readUtf8())
+
+        server.enqueue(MockResponse().setBody("""{"deleted":true}"""))
+        api.deleteAlbum("a2")
+        assertEquals("DELETE" to "/photos/albums/a2", server.takeRequest().let { it.method to it.path })
+    }
+
+    @Test
+    fun `the backup asks the library what it has, a batch at a time`() = runBlocking {
+        val items = (1..LIBRARY_CHECK_BATCH + 2).map { "IMG_$it.jpg" to 100L }
+        server.enqueue(MockResponse().setBody("""{"exists":[true${",false".repeat(LIBRARY_CHECK_BATCH - 1)}]}"""))
+        server.enqueue(MockResponse().setBody("""{"exists":[false,true]}"""))
+        assertEquals(setOf("IMG_1.jpg" to 100L, "IMG_${LIBRARY_CHECK_BATCH + 2}.jpg" to 100L), api.inLibraryAll(items))
+        val first = server.takeRequest()
+        assertEquals("/photos/library/exists", first.path)
+        assertTrue(first.body.readUtf8().startsWith("""{"items":[{"name":"IMG_1.jpg","size":100}"""))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `an album or a phone folder's photos are asked for by id or name`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"files":[]}"""))
+        api.listFiles(path = "all", mediaOnly = true, under = PhotoLibrary.FOLDER, album = "a1", deviceFolder = "Camera")
+        val url = server.takeRequest().requestUrl!!
+        assertEquals("a1" to "Camera", url.queryParameter("album") to url.queryParameter("device_folder"))
     }
 
     @Test
@@ -90,8 +148,8 @@ class PhotoCollectionsTest {
 
     @Test
     fun `videos and recently added are the timeline's, recently added in the order things were added`() {
-        assertEquals(PhotoListing("photos/videos", "/Home/Phone Backup", false), PhotoCollection.VIDEOS.request("/Home/Phone Backup"))
-        val recent = PhotoCollection.RECENT.request("/Home/Phone Backup")
+        assertEquals(PhotoListing("photos/videos", PhotoLibrary.FOLDER, false), PhotoCollection.VIDEOS.request(PhotoLibrary.FOLDER))
+        val recent = PhotoCollection.RECENT.request(PhotoLibrary.FOLDER)
         assertEquals("photos/recent" to SortBy.ADDED, recent.path to recent.sort)
         assertFalse(PhotoCollection.RECENT.byDay)
         assertTrue(PhotoCollection.VIDEOS.byDay)

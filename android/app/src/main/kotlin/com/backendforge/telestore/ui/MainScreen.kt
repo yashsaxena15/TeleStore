@@ -812,7 +812,9 @@ fun MainScreen(
                             onAlbums = { navController.navigate("photos_albums") },
                             onBackup = { navController.navigate("photos_backup") },
                             onNotifications = { navController.navigate(ROUTE_NOTIFICATIONS) },
-                            onOpenFolder = { navigateToFolder("photos", it) },
+                            onOpenAlbum = { ref, name ->
+                                navController.navigate("photos_collection?kind=${PhotoCollection.ALBUM.name}&path=${Uri.encode(ref)}&name=${Uri.encode(name)}")
+                            },
                             onOpenFiles = { if (kind == AppKind.FILES) navigateToTab(MainTab.FILES) else AppKind.FILES.open(context) },
                             onPhotosView = { navController.navigate("photos_view") },
                         )

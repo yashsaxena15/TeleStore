@@ -15,11 +15,14 @@ enum class PhotoCollection(val title: String, private val listPath: String?) {
     LOCKED("Locked folder", "photos/locked");
 
     /**
-     * What to ask the server for: an album is every photo and video in its folder; Videos and
-     * Recently added are the timeline's ([path] is its folder, the backup folder).
+     * What to ask the server for: an album's photos ([path] is PhotoLibrary.albumRef or
+     * phoneFolderRef); Videos and Recently added are the timeline's ([path] is the library folder).
      */
     fun request(path: String?): PhotoListing = when (this) {
-        ALBUM -> PhotoListing(path = "all", under = path, mediaOnly = true)
+        ALBUM -> PhotoListing(
+            path = "all", under = PhotoLibrary.FOLDER, mediaOnly = true,
+            album = PhotoLibrary.albumId(path), deviceFolder = PhotoLibrary.phoneFolder(path),
+        )
         VIDEOS -> PhotoListing(path = listPath!!, under = path, mediaOnly = false)
         RECENT -> PhotoListing(path = listPath!!, under = path, mediaOnly = false, sort = SortBy.ADDED)
         else -> PhotoListing(path = listPath!!, under = null, mediaOnly = false)
@@ -55,7 +58,14 @@ enum class PhotoCollection(val title: String, private val listPath: String?) {
     }
 }
 
-data class PhotoListing(val path: String, val under: String?, val mediaOnly: Boolean, val sort: SortBy = SortBy.TAKEN)
+data class PhotoListing(
+    val path: String,
+    val under: String?,
+    val mediaOnly: Boolean,
+    val sort: SortBy = SortBy.TAKEN,
+    val album: String? = null,
+    val deviceFolder: String? = null,
+)
 
 enum class PhotoAction(val label: String, val done: String) {
     FAVORITE("Favourite", "Added to Favourites"),

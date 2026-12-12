@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Archive
@@ -33,16 +34,20 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -72,6 +77,7 @@ import com.backendforge.telestore.core.FileItem
 import com.backendforge.telestore.core.FileKind
 import com.backendforge.telestore.core.PhotoAction
 import com.backendforge.telestore.core.PhotoCollection
+import com.backendforge.telestore.core.PhotoLibrary
 import com.backendforge.telestore.core.Timeline
 import com.backendforge.telestore.core.photos
 import com.backendforge.telestore.data.AppContainer
@@ -126,7 +132,7 @@ class PhotoCollectionViewModel(
         try {
             val next = container.api().listFiles(
                 path = listing.path, page = page + 1, pageSize = PAGE, sortBy = listing.sort, ascending = false,
-                mediaOnly = listing.mediaOnly, under = listing.under,
+                mediaOnly = listing.mediaOnly, under = listing.under, album = listing.album, deviceFolder = listing.deviceFolder,
             )
             page += 1
             val files = next.files.filter { !it.isFolder }
@@ -149,6 +155,61 @@ class PhotoCollectionViewModel(
 
     fun clearSelection() = _state.update { it.copy(selected = emptySet()) }
     fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    /** The album shown (one you made), or null: a phone folder's album fills itself. */
+    val albumId: String? = PhotoLibrary.albumId(albumPath)
+
+    /** Takes the selection out of the album only: the photos stay in Photos. */
+    fun removeSelectedFromAlbum() {
+        val id = albumId ?: return
+        val items = _state.value.items.filter { it.id in _state.value.selected }
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                container.api().removeFromAlbum(id, items)
+                val gone = items.map { it.id }.toSet()
+                _state.update { s ->
+                    s.copy(
+                        items = s.items.filter { it.id !in gone }, selected = emptySet(),
+                        message = "Removed ${if (items.size == 1) "1 item" else "${items.size} items"} from the album. Still in Photos.",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = (e as? ApiException)?.message ?: "Couldn't remove them from the album.") }
+            }
+        }
+    }
+
+    fun renameAlbum(name: String, onDone: (String) -> Unit) {
+        val id = albumId ?: return
+        viewModelScope.launch {
+            try {
+                container.api().renameAlbum(id, name)
+                onDone(name.trim())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = (e as? ApiException)?.message ?: "Couldn't rename the album.") }
+            }
+        }
+    }
+
+    /** The album goes; its photos stay in Photos. */
+    fun deleteAlbum(onDone: () -> Unit) {
+        val id = albumId ?: return
+        viewModelScope.launch {
+            try {
+                container.api().deleteAlbum(id)
+                onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = (e as? ApiException)?.message ?: "Couldn't delete the album.") }
+            }
+        }
+    }
 
     /** [action] on the selection (or [items]); those that no longer belong here leave the grid. */
     fun apply(action: PhotoAction, items: List<FileItem> = _state.value.items.filter { it.id in _state.value.selected }) {
@@ -220,6 +281,10 @@ fun PhotoCollectionScreen(
     val grid = rememberLazyGridState()
     var confirmEmpty by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var shownTitle by remember { mutableStateOf(title) }
+    var albumMenu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var confirmDeleteAlbum by remember { mutableStateOf(false) }
     val selecting = state.selected.isNotEmpty()
     val scope = rememberCoroutineScope()
     val lockGuard = rememberLockGuard(container) { scope.launch { snackbar.showSnackbar(it) } }
@@ -250,7 +315,7 @@ fun PhotoCollectionScreen(
                 title = {
                     if (selecting) Text("${state.selected.size} selected")
                     else Column {
-                        Text(title, maxLines = 1)
+                        Text(shownTitle, maxLines = 1)
                         if (!state.loading) Text(
                             "${state.items.size}${if (state.hasMore) "+" else ""} item${if (state.items.size == 1) "" else "s"}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -259,6 +324,13 @@ fun PhotoCollectionScreen(
                 },
                 actions = {
                     if (!selecting) topActions()
+                    if (!selecting && vm.albumId != null) Box {
+                        IconButton(onClick = { albumMenu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Album options") }
+                        DropdownMenu(expanded = albumMenu, onDismissRequest = { albumMenu = false }) {
+                            DropdownMenuItem(text = { Text("Rename album") }, onClick = { albumMenu = false; renaming = true })
+                            DropdownMenuItem(text = { Text("Delete album") }, onClick = { albumMenu = false; confirmDeleteAlbum = true })
+                        }
+                    }
                     if (!selecting && collection == PhotoCollection.TRASH && state.items.isNotEmpty()) {
                         TextButton(onClick = { confirmEmpty = true }) { Text("Empty trash") }
                     }
@@ -268,6 +340,13 @@ fun PhotoCollectionScreen(
         bottomBar = {
             if (selecting) BottomAppBar {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    if (vm.albumId != null) Column(
+                        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = vm::removeSelectedFromAlbum).padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(Icons.Outlined.RemoveCircleOutline, contentDescription = null)
+                        Text("Remove", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+                    }
                     collection.actions.forEach { action ->
                         SelectionAction(action) {
                             when (action) {
@@ -350,6 +429,25 @@ fun PhotoCollectionScreen(
         text = { Text("Everything in Trash leaves Photos for good. Their files stay in Files.") },
         confirmButton = { TextButton(onClick = { confirmEmpty = false; vm.emptyTrash() }) { Text("Empty trash", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") } },
+    )
+    if (renaming) {
+        var name by remember { mutableStateOf(shownTitle) }
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Rename album") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Album name") }) },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = { renaming = false; vm.renameAlbum(name) { shownTitle = it } }) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmDeleteAlbum) AlertDialog(
+        onDismissRequest = { confirmDeleteAlbum = false },
+        title = { Text("Delete album?") },
+        text = { Text("\"$shownTitle\" goes. Its photos and videos stay in Photos and in your other albums.") },
+        confirmButton = { TextButton(onClick = { confirmDeleteAlbum = false; vm.deleteAlbum(onBack) }) { Text("Delete album", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { confirmDeleteAlbum = false }) { Text("Cancel") } },
     )
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },

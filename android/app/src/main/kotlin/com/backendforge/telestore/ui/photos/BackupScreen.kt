@@ -165,7 +165,7 @@ fun BackupScreen(container: AppContainer, onBack: () -> Unit) {
                     SwitchLine("Only on Wi-Fi", settings.wifiOnly) { on -> apply { it.copy(wifiOnly = on) } }
                     SwitchLine("Only while charging", settings.chargingOnly) { on -> apply { it.copy(chargingOnly = on) } }
                     Text(
-                        "Saved in ${settings.destination}/<album name>",
+                        "Saved in ${settings.destination}, each with its phone folder (an album in Photos)",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
                     )
                 }

@@ -26,6 +26,7 @@ import com.backendforge.telestore.core.ApiException
 import com.backendforge.telestore.core.ChunkedUploader
 import com.backendforge.telestore.core.NetworkException
 import com.backendforge.telestore.core.UnauthorizedException
+import com.backendforge.telestore.core.inLibraryAll
 import com.backendforge.telestore.transfers.TransferNotifications
 import com.backendforge.telestore.transfers.UriChunkSource
 import kotlinx.coroutines.CancellationException
@@ -33,9 +34,9 @@ import kotlinx.coroutines.sync.Mutex
 import java.util.concurrent.TimeUnit
 
 /**
- * Backs up the phone's photos and videos, one at a time, newest first: each album into its own
- * folder under the destination, skipping anything already backed up (remembered here, or a file
- * of the same name and size already in that folder on the server).
+ * Backs up the phone's photos and videos, one at a time, newest first, into Photos' library with
+ * the phone folder each came from ("Camera"; Photos shows these as albums), skipping anything
+ * already backed up (remembered here, or a file of the same name and size already in the library).
  */
 class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val container get() = (applicationContext as TeleStoreApplication).container
@@ -69,22 +70,24 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
 
         val api = container.api()
-        val onServer = mutableMapOf<String, Set<String>>() // folder -> "name|size" already there
+        val folder = settings.destination
         var done = 0
         store.status { it.copy(running = true, pending = todo.size, done = 0, startedAt = System.currentTimeMillis(), message = null) }
         return try {
+            api.createFolderPath(folder)
+            // What the library has already (name and size), asked a few hundred at a time
+            val existing = api.inLibraryAll(todo.map { it.name to it.size })
             for (item in todo) {
-                val folder = settings.destination.trimEnd('/') + "/" + safeName(item.bucket)
-                val existing = onServer.getOrPut(folder) {
-                    api.createFolderPath(folder)
-                    serverNames(folder)
-                }
                 store.status { it.copy(current = item.name, pending = todo.size - done) }
                 notify(done, todo.size, item.name)
-                if ("${item.name}|${item.size}" !in existing) {
+                if ((item.name to item.size) !in existing) {
+                    val phoneFolder = safeName(item.bucket)
                     openWithLocation(item).use { source ->
-                        if (!backUpStraight(source, item, folder)) {
-                            ChunkedUploader(api, source, item.name, item.size, folder, takenAt = item.takenIso, durationSeconds = item.durationMs.takeIf { it > 0 }?.let { it / 1000.0 }).upload()
+                        if (!backUpStraight(source, item, folder, phoneFolder)) {
+                            ChunkedUploader(
+                                api, source, item.name, item.size, folder, takenAt = item.takenIso,
+                                durationSeconds = item.durationMs.takeIf { it > 0 }?.let { it / 1000.0 }, deviceFolder = phoneFolder,
+                            ).upload()
                         }
                     }
                 }
@@ -114,7 +117,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
      * Backs one photo or video up straight to Telegram with the phone's own account (no server
      * bandwidth), when that's on; false means it goes the server's way instead.
      */
-    private suspend fun backUpStraight(source: UriChunkSource, item: PhoneItem, folder: String): Boolean {
+    private suspend fun backUpStraight(source: UriChunkSource, item: PhoneItem, folder: String, phoneFolder: String): Boolean {
         if (!container.telegramDirect || !com.backendforge.telestore.core.DirectRules.canUploadDirect(folder, true, true, item.size)) return false
         // Only to Telegram: a Telegram problem stops this run and the backup tries again later (never the server)
         return com.backendforge.telestore.transfers.telegramOnly {
@@ -127,6 +130,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 size = item.size,
                 folder = folder,
                 takenAt = item.takenIso,
+                deviceFolder = phoneFolder,
             ).upload()
             true
         }
@@ -156,18 +160,6 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (message != before) {
             PhoneNotifications.show(applicationContext, NotificationKind.BACKUP, "Photo backup stopped", message, key = "backup-problem", target = NotificationTarget("backup"))
         }
-    }
-
-    private suspend fun serverNames(folder: String): Set<String> {
-        val names = mutableSetOf<String>()
-        var page = 1
-        while (true) {
-            val res = container.api().listFiles(path = folder, page = page, pageSize = 500)
-            res.files.forEach { names += "${it.name}|${it.size}" }
-            if (res.pagination?.hasNext != true) break
-            page++
-        }
-        return names
     }
 
     private fun safeName(album: String) = album.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifEmpty { "Other" }

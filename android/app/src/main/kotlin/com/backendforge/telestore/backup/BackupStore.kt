@@ -18,9 +18,18 @@ data class BackupSettings(
     val includeVideos: Boolean = true,
     val wifiOnly: Boolean = true,
     val chargingOnly: Boolean = false,
-    /** Server folder; each album goes in its own sub-folder. */
-    val destination: String = "/Home/Phone Backup",
-)
+    /** Photos' library: every photo goes here, its phone folder kept on it (an album in Photos). */
+    val destination: String = com.backendforge.telestore.core.PhotoLibrary.FOLDER,
+) {
+    /** Backups used to go into /Home/Phone Backup/<album>: it's the library now. */
+    fun current(): BackupSettings =
+        if (destination.trimEnd('/').equals(OLD_DESTINATION, ignoreCase = true) || destination.startsWith("$OLD_DESTINATION/", ignoreCase = true))
+            copy(destination = com.backendforge.telestore.core.PhotoLibrary.FOLDER) else this
+
+    companion object {
+        const val OLD_DESTINATION = "/Home/Phone Backup"
+    }
+}
 
 @Serializable
 data class BackupStatus(
@@ -42,7 +51,7 @@ class BackupStore(context: Context) {
     private val dir = File(context.filesDir, "backup").apply { mkdirs() }
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val _settings = MutableStateFlow(read("settings.json") ?: BackupSettings())
+    private val _settings = MutableStateFlow(read<BackupSettings>("settings.json")?.current() ?: BackupSettings())
     val settings: StateFlow<BackupSettings> = _settings.asStateFlow()
 
     private val _status = MutableStateFlow(read<BackupStatus>("status.json")?.copy(running = false, current = null) ?: BackupStatus())
@@ -68,7 +77,7 @@ class BackupStore(context: Context) {
 
     /** Takes over settings handed over by another TeleStore app; false when they can't be read. */
     fun adopt(settingsJson: String): Boolean {
-        val adopted = runCatching { json.decodeFromString<BackupSettings>(settingsJson) }.getOrNull() ?: return false
+        val adopted = runCatching { json.decodeFromString<BackupSettings>(settingsJson).current() }.getOrNull() ?: return false
         update { adopted }
         return true
     }
