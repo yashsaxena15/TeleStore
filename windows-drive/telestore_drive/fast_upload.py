@@ -50,16 +50,27 @@ ON_WAIT: contextvars.ContextVar = contextvars.ContextVar("telestore_on_wait", de
 
 class Gate:
     """How many pieces may be in flight for the account: fewer after Telegram asks to wait, then
-    one more after every CALM_PIECES pieces that went through without a wait."""
+    one more after every CALM_PIECES pieces that went through without a wait.
 
-    def __init__(self, most: int = ACCOUNT_MOST, least: int = ACCOUNT_LEAST, doing: str = "sending"):
-        self.most, self.least, self.doing = most, least, doing
+    [reserve] places are kept for urgent pieces (ones someone is waiting for right now): the others
+    wait while fewer than that are free, so read-ahead never holds up what File Explorer asked for."""
+
+    def __init__(self, most: int = ACCOUNT_MOST, least: int = ACCOUNT_LEAST, doing: str = "sending",
+                 reserve: int = 0):
+        self.most, self.least, self.doing, self.reserve = most, least, doing, reserve
         self.limit, self.busy, self.calm = most, 0, 0
         self.quiet_at = 0.0  # one cut per wait: the pieces in flight all hear the same one
 
-    async def enter(self) -> None:
-        while self.busy >= self.limit:
-            await asyncio.sleep(0.05)
+    def _room(self, urgent) -> int:
+        if urgent() if callable(urgent) else urgent:
+            return self.limit
+        return max(1, self.limit - min(self.reserve, self.limit // 2))
+
+    async def enter(self, urgent=False) -> None:
+        """[urgent]: True/False, or a function saying so (asked again while waiting: read-ahead
+        that File Explorer has caught up with becomes urgent)."""
+        while self.busy >= self._room(urgent):
+            await asyncio.sleep(0.02)
         self.busy += 1
 
     def leave(self) -> None:
