@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Archive, ArchiveRestore, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Cloud, Download, Info, Loader2, Lock, LockOpen, MapPin, MoreVertical,
-    Pencil, Play, Plus, Printer, RotateCcw, Share2, SlidersHorizontal, Star, Trash2, X,
+    ImageMinus, Pencil, Play, Plus, Printer, RotateCcw, Share2, SlidersHorizontal, Star, Trash2, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -15,7 +15,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { detailsDate, exposureCells, fileChips, PHOTOS_FOLDER, timelineDate, viewerDay, viewerLine } from "./timeline";
+import { detailsDate, exposureCells, fileChips, timelineDate, viewerDay, viewerLine } from "./timeline";
+import { ALBUMS_KEY, useAlbums } from "./Collections";
 import { downloadItem, mediaUrl } from "./media";
 import { NO_ZOOM, panBy, toggleZoom, wheelFactor, zoomAt } from "./zoom";
 import { cachedPicture } from "@/features/explorer/Thumbnail";
@@ -152,14 +153,10 @@ async function sharePhoto(item) {
     toast.info("This browser can't share files: downloading it instead.");
 }
 
-/** "Add to": Favourites, or an album (a folder in the phone backup). */
+/** "Add to": Favourites, or one of your albums (the photo stays in Photos and in its other albums). */
 export const AddToDialog = ({ open, onOpenChange, starred, onFavourite, onAlbum }) => {
-    const albums = useQuery({
-        queryKey: ["photos", "album-folders", PHOTOS_FOLDER],
-        queryFn: async () => ((await api.fetchFiles(PHOTOS_FOLDER, 1, 500)).files || []).filter((f) => f.file_type === "folder"),
-        enabled: open,
-        staleTime: 60_000,
-    });
+    const all = useAlbums();
+    const albums = { ...all, data: all.data?.albums };
     return (<Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="gphotos sm:max-w-sm">
         <DialogHeader><DialogTitle>Add to</DialogTitle></DialogHeader>
@@ -170,8 +167,8 @@ export const AddToDialog = ({ open, onOpenChange, starred, onFavourite, onAlbum 
           <p className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">Albums</p>
           {albums.isLoading && <Loader2 className="w-5 h-5 animate-spin mx-auto my-3 text-muted-foreground"/>}
           {albums.data?.length === 0 && <p className="px-3 py-2 text-sm text-muted-foreground">No albums yet.</p>}
-          {albums.data?.map((f) => (<button key={f.id} type="button" onClick={() => onAlbum(f.file_name, `${f.file_path.replace(/\/$/, "")}/${f.file_name}`)} className="flex items-center gap-4 px-3 py-3 rounded-lg hover:bg-muted text-left">
-              <Plus className="w-5 h-5 opacity-0" aria-hidden="true"/>{f.file_name}
+          {albums.data?.map((a) => (<button key={a.id} type="button" onClick={() => onAlbum(a)} className="flex items-center gap-4 px-3 py-3 rounded-lg hover:bg-muted text-left">
+              <Plus className="w-5 h-5 opacity-0" aria-hidden="true"/>{a.name}
             </button>))}
         </div>
       </DialogContent>
@@ -310,7 +307,8 @@ const DetailsPanel = ({ item, onClose, onChanged }) => {
  * updated item (or null with its id when it left: trashed or archived out of the list).
  * [inTrash] / [inLocked]: opened from Photos' Trash or the Locked folder (fewer actions there).
  */
-export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, onChanged, onEdit, inTrash = false, inLocked = false }) => {
+/** [album]: the album it was opened from ({ id, name }), for "Remove from album". */
+export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, onChanged, onEdit, inTrash = false, inLocked = false, album = null }) => {
     const queryClient = useQueryClient();
     const lockedMove = useMoveToLocked();
     const [items, setItems] = useState(initialItems);
@@ -411,12 +409,21 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
             if (e?.status === 403) queryClient.invalidateQueries({ queryKey: LOCKED_STATUS_KEY });
         }
     };
-    const toAlbum = async (name, path) => {
+    const toAlbum = async (target) => {
         setAddTo(false);
         try {
-            await api.moveFile(current.id, path);
-            toast.success(`Added to ${name}`);
-            replace({ ...current, file_path: path });
+            const res = await api.addToAlbum(target.id, [current.id]);
+            toast.success(res?.added === 0 ? `Already in ${target.name}` : `Added to ${target.name}`);
+            queryClient.invalidateQueries({ queryKey: ALBUMS_KEY });
+        } catch (e) { toast.error(e.message); }
+    };
+    const outOfAlbum = async () => {
+        const item = current;
+        try {
+            await api.removeFromAlbum(album.id, [item.id]);
+            toast.success(`Removed from ${album.name}. It's still in Photos.`);
+            queryClient.invalidateQueries({ queryKey: ALBUMS_KEY });
+            remove(item);
         } catch (e) { toast.error(e.message); }
     };
 
@@ -467,6 +474,7 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="gphotos dark w-60 bg-black text-white border-white/10">
             <DropdownMenuItem onSelect={() => setDetails(true)} className="gap-4 py-3 text-base"><Info className="w-5 h-5"/>About</DropdownMenuItem>
+            {album && <DropdownMenuItem onSelect={outOfAlbum} className="gap-4 py-3 text-base"><ImageMinus className="w-5 h-5"/>Remove from album</DropdownMenuItem>}
             <DropdownMenuSeparator className="bg-white/15"/>
             {!inLocked && <DropdownMenuItem onSelect={archive} className="gap-4 py-3 text-base">{current.archived ? <ArchiveRestore className="w-5 h-5"/> : <Archive className="w-5 h-5"/>}{current.archived ? "Unarchive" : "Archive"}</DropdownMenuItem>}
             {!inTrash && (inLocked ? <DropdownMenuItem onSelect={outOfLocked} className="gap-4 py-3 text-base"><LockOpen className="w-5 h-5"/>Move out of Locked folder</DropdownMenuItem>

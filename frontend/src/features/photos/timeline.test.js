@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-    albumNames, bigger, comfortableRows, dayLabel, detailsDate, exposureCells, fileChips, gridRows, groupByDay, groupByMonth, memories, monthLabel, monthTitle,
-    photosSubtitle, photosUnder, places, smaller, stacks, timelineDate, videoLength, viewerDay, viewerLine, PHOTOS_FOLDER,
+    bigger, comfortableRows, dayLabel, detailsDate, exposureCells, fileChips, gridRows, groupByDay, groupByMonth, memories, monthLabel, monthTitle,
+    itemCount, photosKey, photosSource, photosSubtitle, places, smaller, stacks, timelineDate, videoLength, viewerDay, viewerLine, PHOTOS_FOLDER,
 } from "./timeline";
 
 const today = new Date(2026, 9, 27, 15, 0); // Tue 27 Oct 2026, local time
@@ -90,7 +90,7 @@ describe("Photos timeline", () => {
     });
 
     it("shows only the phone backup folder", () => {
-        expect(PHOTOS_FOLDER).toBe("/Home/Phone Backup");
+        expect(PHOTOS_FOLDER).toBe("/Home/TeleStore Photos");
     });
 });
 
@@ -125,17 +125,23 @@ describe("layouts", () => {
 });
 
 describe("photo views", () => {
-    it("an album is a folder inside the backup", () => {
-        expect(photosUnder({ kind: "all" })).toBe(PHOTOS_FOLDER);
-        expect(photosUnder({ kind: "starred" })).toBe(PHOTOS_FOLDER);
-        expect(photosUnder({ kind: "album", name: "Camera" })).toBe(`${PHOTOS_FOLDER}/Camera`);
+    it("everything is in the library; an album or a phone folder narrows it", () => {
+        expect(photosSource({ kind: "all" })).toEqual({ under: PHOTOS_FOLDER });
+        expect(photosSource({ kind: "starred" })).toEqual({ under: PHOTOS_FOLDER });
+        expect(photosSource({ kind: "album", id: "a1", name: "Goa" })).toEqual({ under: PHOTOS_FOLDER, album: "a1" });
+        expect(photosSource({ kind: "folder", name: "Camera" })).toEqual({ under: PHOTOS_FOLDER, deviceFolder: "Camera" });
     });
-    it("albums are the backup's folders, A to Z", () => {
-        expect(albumNames([{ file_name: "WhatsApp", file_type: "folder" }, { file_name: "a.jpg", file_type: "image" }, { file_name: "Camera", file_type: "folder" }])).toEqual(["Camera", "WhatsApp"]);
+    it("each album and phone folder is listed and cached on its own", () => {
+        expect(photosKey({ kind: "album", id: "a1", name: "Goa" })).toBe("album:a1");
+        expect(photosKey({ kind: "folder", name: "Camera" })).toBe("folder:Camera");
+        expect(photosKey({ kind: "all" })).toBe(PHOTOS_FOLDER);
+        expect(itemCount(1)).toBe("1 item");
+        expect(itemCount(12)).toBe("12 items");
     });
     it("says what is shown", () => {
         expect(photosSubtitle({ kind: "all" }, 1)).toBe("1 item from your phone backup");
-        expect(photosSubtitle({ kind: "album", name: "Camera" }, 12)).toBe("Camera · 12 items");
+        expect(photosSubtitle({ kind: "album", name: "Goa" }, 12)).toBe("Goa · 12 items");
+        expect(photosSubtitle({ kind: "folder", name: "Camera" }, 2)).toBe("Camera · 2 items");
         expect(photosSubtitle({ kind: "starred" }, 3)).toBe("Starred · 3 items");
     });
 });

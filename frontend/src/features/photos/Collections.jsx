@@ -6,29 +6,34 @@ import { Archive, ArrowLeft, ChevronRight, History, Images, Loader2, Lock, PlayC
 import { api } from "@/lib/api";
 import { apiFileToFileItem } from "@/features/explorer/fileTypes";
 import { Thumbnail } from "@/features/explorer/Thumbnail";
-import { albumNames, PHOTOS_FOLDER } from "./timeline";
+import { itemCount } from "./timeline";
 
-/** The albums: the backup's folders, A to Z (shared with the selection sheet's "Add to album"). */
+export const ALBUMS_KEY = ["photos", "albums"];
+
+/** Your albums ({ id, name, count, cover }, A to Z) and the phone folders photos were backed up
+ * from ({ name, count, cover }); shared with the selection sheet's "Add to album". */
 export const useAlbums = () => useQuery({
-    queryKey: ["photos", "albums", PHOTOS_FOLDER],
-    queryFn: async () => albumNames((await api.fetchFiles(PHOTOS_FOLDER, 1, 500)).files),
+    queryKey: ALBUMS_KEY,
+    queryFn: async () => {
+        const res = await api.fetchAlbums();
+        return { albums: res.albums || [], folders: res.folders || [] };
+    },
     staleTime: 60_000,
 });
 
-/** An album's newest photo, or an icon while there is none. */
-export const AlbumCover = ({ name, className = "" }) => {
-    const cover = useQuery({
-        queryKey: ["photos", "cover", name],
-        queryFn: async () => {
-            const res = await api.fetchMedia(`${PHOTOS_FOLDER}/${name}`, 1, 1);
-            return res.files?.[0] ? apiFileToFileItem(res.files[0]) : null;
-        },
-        staleTime: 5 * 60_000,
-    });
-    return (<span className={`block overflow-hidden bg-muted ${className}`}>
-      {cover.data ? <Thumbnail item={cover.data} size="fill"/> : <span className="w-full h-full grid place-items-center"><Images className="w-8 h-8 text-primary"/></span>}
-    </span>);
-};
+/** An album's cover (its newest photo), or an icon while it has none. */
+export const AlbumCover = ({ album, className = "" }) => (<span className={`block overflow-hidden bg-muted ${className}`}>
+    {album?.cover ? <Thumbnail item={apiFileToFileItem(album.cover)} size="fill"/> : <span className="w-full h-full grid place-items-center"><Images className="w-8 h-8 text-primary"/></span>}
+  </span>);
+
+/** Tiles of albums (or phone folders), each with its cover, name and count. */
+const AlbumGrid = ({ list, onOpen }) => (<div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+    {list.map((a) => (<button key={a.id || a.name} type="button" onClick={() => onOpen(a)} className="text-left group" aria-label={`${a.name}, ${itemCount(a.count)}`}>
+        <AlbumCover album={a} className="aspect-square rounded-2xl"/>
+        <span className="block mt-1.5 px-0.5 truncate group-hover:underline">{a.name}</span>
+        <span className="block px-0.5 text-sm text-muted-foreground">{itemCount(a.count)}</span>
+      </button>))}
+  </div>);
 
 const Header = ({ title, back, onBack }) => (<div className="flex items-center gap-2 px-2 sm:px-4 h-16">
     <button type="button" onClick={onBack} className="w-10 h-10 grid place-items-center rounded-full hover:bg-muted" aria-label={back}><ArrowLeft className="w-5 h-5"/></button>
@@ -51,7 +56,8 @@ const ListRow = ({ icon: Icon, label, onClick }) => (<li className="border-b bor
 
 export const Collections = ({ onBack, onOpen }) => {
     const albums = useAlbums();
-    const covers = (albums.data || []).slice(0, 4);
+    const all = [...(albums.data?.albums || []), ...(albums.data?.folders || [])];
+    const covers = all.slice(0, 4);
     return (<div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
       <Header title="Collections" back="Back to Photos" onBack={onBack}/>
       <div className="px-4 sm:px-6 pb-8 max-w-3xl">
@@ -64,11 +70,11 @@ export const Collections = ({ onBack, onOpen }) => {
             {/* A 2×2 collage of album covers */}
             <span className="grid grid-cols-2 gap-0.5 aspect-square rounded-2xl overflow-hidden bg-muted">
               {albums.isLoading ? <span className="col-span-2 row-span-2 grid place-items-center"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground"/></span>
-                : covers.length ? [0, 1, 2, 3].map((n) => (covers[n] ? <AlbumCover key={n} name={covers[n]} className="w-full h-full"/> : <span key={n} className="bg-muted"/>))
+                : covers.length ? [0, 1, 2, 3].map((n) => (covers[n] ? <AlbumCover key={n} album={covers[n]} className="w-full h-full"/> : <span key={n} className="bg-muted"/>))
                     : <span className="col-span-2 row-span-2 grid place-items-center"><Images className="w-9 h-9 text-primary"/></span>}
             </span>
             <span className="block mt-1.5 px-0.5 group-hover:underline">Albums</span>
-            <span className="block px-0.5 text-sm text-muted-foreground">{albums.data ? `${albums.data.length} album${albums.data.length === 1 ? "" : "s"}` : " "}</span>
+            <span className="block px-0.5 text-sm text-muted-foreground">{albums.data ? `${all.length} album${all.length === 1 ? "" : "s"}` : " "}</span>
           </button>
         </div>
         <ul className="mt-6">
@@ -81,20 +87,23 @@ export const Collections = ({ onBack, onOpen }) => {
     </div>);
 };
 
-/** Every album as a tile with its cover (Collections › Albums). */
+/** Collections › Albums: your albums, then the phone folders photos were backed up from (these fill
+ * themselves). A photo can be in many albums; taking it out of one keeps it in Photos. */
 export const AlbumsPage = ({ onBack, onOpen }) => {
     const albums = useAlbums();
+    const mine = albums.data?.albums || [];
+    const folders = albums.data?.folders || [];
     return (<div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
       <Header title="Albums" back="Back to Collections" onBack={onBack}/>
       <div className="px-4 sm:px-6 pb-8 max-w-5xl">
         {albums.isLoading && <Loader2 className="w-5 h-5 animate-spin text-muted-foreground"/>}
-        {albums.data?.length === 0 && <p className="text-sm text-muted-foreground">Each phone album you back up gets its own album here. Make your own with + on Photos.</p>}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-          {albums.data?.map((name) => (<button key={name} type="button" onClick={() => onOpen({ kind: "album", name })} className="text-left group">
-              <AlbumCover name={name} className="aspect-square rounded-2xl"/>
-              <span className="block mt-1.5 px-0.5 truncate group-hover:underline">{name}</span>
-            </button>))}
-        </div>
+        {albums.isError && <p className="text-sm text-muted-foreground">{albums.error?.message || "Couldn't load your albums."}</p>}
+        {albums.data && mine.length === 0 && <p className="text-sm text-muted-foreground pb-4">No albums yet. Make one with + on Photos, or select photos and choose Add to album.</p>}
+        <AlbumGrid list={mine} onOpen={(a) => onOpen({ kind: "album", id: a.id, name: a.name })}/>
+        {folders.length > 0 && (<>
+            <h2 className="text-lg pt-8 pb-3">From your phone</h2>
+            <AlbumGrid list={folders} onOpen={(f) => onOpen({ kind: "folder", name: f.name })}/>
+          </>)}
       </div>
     </div>);
 };

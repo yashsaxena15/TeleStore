@@ -173,6 +173,12 @@ async def create_folder_route(request: CreateFolderRequest, user: User = Depends
 async def create_folder_path_route(request: CreateFolderPathRequest, user: User = Depends(require_auth)):
     try:
         user_id = str(user.telegram_user_id) if user.telegram_user_id else user.username
+        # The phone backup of an app not updated yet makes its old /Home/Phone Backup folders: its
+        # photos go into Photos' library now, so that's the folder there is
+        from telestore.services import photo_library
+        if photo_library.old_backup_folder(request.fullPath) is not None:
+            database.Files.add_folder(photo_library.LIBRARY_NAME, photo_library.LIBRARY_PARENT, user_id)
+            return {"message": f"Photos go into {photo_library.LIBRARY}"}
         clean_path = request.fullPath.strip("/")
         parts = [p for p in clean_path.split("/") if p and p != "Home"]
         if len(parts) > MAX_FOLDER_DEPTH:

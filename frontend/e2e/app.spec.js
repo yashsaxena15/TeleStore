@@ -871,21 +871,57 @@ test.describe("photos", () => {
         await expect(page.getByText("Backup runs in the TeleStore Android app")).toBeVisible();
         await page.keyboard.press("Escape");
         await page.getByRole("button", { name: "Collections" }).click();
-        // The albums are behind the Albums card
+        // The albums are behind the Albums card: yours, then the phone folders photos came from
         await page.getByRole("button", { name: "Albums" }).click();
         await expect(page.getByRole("heading", { level: 1, name: "Albums" })).toBeVisible();
-        await page.getByRole("button", { name: "WhatsApp Images" }).click();
-        await expect(page.getByText("Nothing in WhatsApp Images yet")).toBeVisible();
+        await expect(page.getByRole("heading", { name: "From your phone" })).toBeVisible();
+        await page.getByRole("button", { name: /^Wardrobe/ }).click();
+        await expect(page.getByText("Nothing in Wardrobe yet")).toBeVisible();
         await page.getByRole("button", { name: "Show all photos" }).click();
         await page.getByRole("button", { name: "Collections" }).click();
         await page.getByRole("button", { name: "Albums" }).click();
-        await page.getByRole("button", { name: "Camera" }).click();
+        await page.getByRole("button", { name: /^Camera/ }).click();
         await expect(page.getByRole("heading", { level: 1, name: "Camera" })).toBeVisible();
         await expect(page.getByTestId("photo-tile")).toHaveCount(3);
         await page.getByRole("button", { name: "Back to Photos" }).click();
         await page.getByRole("button", { name: "Collections" }).click();
         await page.getByRole("button", { name: "Favourites" }).click();
         await expect(page.getByText("No favourites yet")).toBeVisible();
+    });
+
+    test("albums are lists of photos: adding keeps it in Photos, removing keeps it too", async ({ page, request }) => {
+        await page.goto("/photos");
+        await expect(page.getByTestId("photo-tile")).toHaveCount(3);
+        // Into Wardrobe from the selection sheet: one request, nothing moved
+        await page.getByRole("button", { name: "Select IMG_0001.jpg" }).click();
+        await page.getByRole("toolbar", { name: "1 selected" }).getByRole("button", { name: "Add to Wardrobe" }).click();
+        await expect(page.getByText("Added to Wardrobe: 1 item")).toBeVisible();
+        const sent = await mutations(request);
+        expect(sent.some((r) => r.path === "/photos/albums/alb2/add" && r.body.includes("ph3"))).toBe(true);
+        expect(sent.some((r) => r.path === "/files/move")).toBe(false);
+        await expect(page.getByTestId("photo-tile")).toHaveCount(3);
+        // In the album: Remove from album; it's still in Photos
+        await page.getByRole("button", { name: "Collections" }).click();
+        await page.getByRole("button", { name: "Albums" }).click();
+        await page.getByRole("button", { name: /^Wardrobe/ }).click();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(1);
+        await page.getByRole("button", { name: "Select IMG_0001.jpg" }).click();
+        await page.getByRole("toolbar", { name: "1 selected" }).getByRole("button", { name: "Remove from album" }).click();
+        await expect(page.getByText("Nothing in Wardrobe yet")).toBeVisible();
+        // Rename, then delete the album (its photos stay)
+        await page.getByRole("button", { name: "More for Wardrobe" }).click();
+        await page.getByRole("menuitem", { name: "Rename album" }).click();
+        await page.getByRole("textbox", { name: "Album name" }).fill("Clothes");
+        await page.getByRole("button", { name: "Rename" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Clothes" })).toBeVisible();
+        await page.getByRole("button", { name: "More for Clothes" }).click();
+        await page.getByRole("menuitem", { name: "Delete album" }).click();
+        await page.getByRole("button", { name: "Delete album" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Albums" })).toBeVisible();
+        await expect(page.getByRole("button", { name: /^Clothes/ })).toHaveCount(0);
+        await page.getByRole("button", { name: "Back to Collections" }).click();
+        await page.getByRole("button", { name: "Back to Photos" }).click();
+        await expect(page.getByTestId("photo-tile")).toHaveCount(3);
     });
 
     for (const tag of ["", "@phone "]) {

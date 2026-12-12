@@ -131,7 +131,7 @@ def test_a_line_in_the_log_says_how_fast_pieces_came(monkeypatch, caplog):
     assert "MB/s" in line and "data centre 4" in line
 
 
-def test_a_peek_at_the_start_of_a_big_file_brings_only_a_few_blocks(drive):
+def test_a_peek_at_the_start_of_a_big_file_brings_only_a_few_blocks(drive):  # noqa: F811 (the fixture)
     # File Explorer reads the start of every video in a folder it shows: each pulled 8 MB before
     data = os.urandom(3 * 1024 * 1024)
     drive.server.add_file("/Home", "big.mp4", data * 8)
@@ -142,7 +142,7 @@ def test_a_peek_at_the_start_of_a_big_file_brings_only_a_few_blocks(drive):
     assert len(drive.tg.pieces) <= 3
 
 
-def test_the_same_problem_is_reported_once_in_a_while(drive, caplog):
+def test_the_same_problem_is_reported_once_in_a_while(drive, caplog):  # noqa: F811 (the fixture)
     with caplog.at_level(logging.WARNING, logger="telestore.fs"):
         for _ in range(5):
             drive.fs._problem("Couldn't read x.mkv from Telegram: gone")

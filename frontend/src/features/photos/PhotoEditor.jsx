@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { uploadManager } from "@/features/transfers/uploadManager";
 import { adjustFilter, ASPECTS, centredCrop, cropPixels, dragCorner, editedName, FULL, moveCrop } from "./edits";
+import { PHOTOS_FOLDER } from "./timeline";
 import { mediaUrl } from "./media";
 
 /** The photo turned by quarter turns, drawn on a canvas. */
@@ -100,7 +101,7 @@ export const PhotoEditor = ({ item, onClose }) => {
                 return;
             }
             const file = new File([blob], editedName(item.name), { type: "image/jpeg" });
-            uploadManager.addUpload(file, item.file_path || "/Home/Phone Backup");
+            uploadManager.addUpload(file, item.file_path || PHOTOS_FOLDER);
             toast.success("Saving a copy next to the original (see Transfers)");
             onClose(true);
         };

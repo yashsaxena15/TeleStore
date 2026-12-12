@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from telestore.config import API_HASH, API_ID
 from telestore.db import database
 from telestore.security.credentials import User, require_auth, require_upload
+from telestore.services import photo_library
 from d4rk.Logs import setup_logger
 
 logger = setup_logger("direct_routes")
@@ -59,6 +60,7 @@ class DirectPart(BaseModel):
 class CompleteRequest(PrepareRequest):
     parts: List[DirectPart]
     taken_at: Optional[str] = None  # when a photo or video was taken, if the app knows
+    device_folder: Optional[str] = None  # the phone folder a backed-up photo comes from ("Camera")
 
 
 def file_type(name: str) -> str:
@@ -109,7 +111,8 @@ def _storage_chat(user: User) -> int:
 
 def _check(req: PrepareRequest, user: User):
     name = _clean_name(req.filename)
-    path = _clean_path(req.path)
+    # An app not updated yet backs up into the old /Home/Phone Backup folders: Photos' library now
+    path, _ = photo_library.library_target(_clean_path(req.path))
     if req.filesize <= 0:
         raise HTTPException(status_code=400, detail="Empty files can't be uploaded (Telegram can't store them)")
     parts = plan(name, req.filesize)
@@ -220,8 +223,14 @@ async def direct_complete(req: CompleteRequest, request: Request, user: User = D
                                        "file_name": name, "owner_id": owner})
     if not doc:
         raise HTTPException(status_code=500, detail=f"'{name}' reached Telegram but couldn't be saved. Try again.")
+    known = {}
     if req.taken_at:
-        database.Files.update_one({"_id": doc["_id"]}, {"$set": {"taken_at": req.taken_at}})
+        known["taken_at"] = req.taken_at
+    device = photo_library.device_folder_name(req.device_folder) or photo_library.library_target(req.path)[1]
+    if device:
+        known["device_folder"] = device
+    if known:
+        database.Files.update_one({"_id": doc["_id"]}, {"$set": known})
     logger.info(f"[DIRECT] '{name}' ({req.filesize} bytes, {len(results)} part(s)) saved to {path} for {owner}")
     return {"message": "File saved", "file": {"id": str(doc["_id"]), "file_name": name, "file_path": path,
                                               "file_type": kind, "file_size": req.filesize, "total_parts": len(results)}}
