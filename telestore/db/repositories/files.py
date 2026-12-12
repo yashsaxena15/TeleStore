@@ -91,6 +91,7 @@ class FileData:
     latitude: float = None  # the owner's location for the photo (overrides the photo's own GPS)
     longitude: float = None
     duration: float = None  # a video's length in seconds (for Photos' "0:38"), when known
+    device_folder: str = None  # the phone folder a backed-up photo came from ("Camera"); Photos shows these as albums
 
 class Files(Collection):
     def __init__(self,collection: Collection) -> None:
@@ -378,13 +379,21 @@ class Files(Collection):
         folders_first: bool = True,
         q: str = None,
         kind: str = None,
-        under: str = None
+        under: str = None,
+        album_ids: list = None,
+        device_folder: str = None
     ):
         """Get files and folders for a specific path with optional pagination and sorting.
 
         With q, path is ignored: it finds names containing q (any case) in all of the owner's
         folders, leaving out Trash and the Private Vault.
+
+        Photos (path=all): [album_ids] only those files (an album: archived ones show in it too);
+        [device_folder] only photos backed up from that phone folder ("" for those from none). A
+        folder listing takes [device_folder] too (the old phone backup's folders, see photo_library).
         """
+        def device_rule(name):
+            return {"$in": [None, ""]} if name == "" else name
         # Build query with owner filter
         def build_query(base_query):
             if owner_id:
@@ -443,6 +452,11 @@ class Files(Collection):
             if under and folder.startswith("/Home"):
                 import re
                 query["file_path"] = {"$regex": f"^{re.escape(folder)}(/|$)"}
+            if album_ids is not None:
+                from bson import ObjectId
+                query["_id"] = {"$in": [ObjectId(i) for i in album_ids if ObjectId.is_valid(str(i))]}
+            if device_folder is not None:
+                query["device_folder"] = device_rule(device_folder)
             # One kind only (the app's Videos / Photos / Music / Documents): by stored type or extension,
             # since some uploads (e.g. over WebDAV) are stored as "document" whatever they are
             kind_rule = KIND_FILTERS.get((kind or "").lower())
@@ -453,6 +467,8 @@ class Files(Collection):
                 query["photo_trashed"] = {"$ne": True}
                 query["photo_removed"] = {"$ne": True}
                 query["$or"] = _MEDIA
+                if album_ids is not None:
+                    del query["archived"]  # an album shows its archived photos too (as Google Photos)
                 if photos_view == "photos/videos":
                     rule = KIND_FILTERS["video"]
                     query["$or"] = [{"file_type": rule[0]}, {"file_name": {"$regex": rule[1], "$options": "i"}}]
@@ -476,6 +492,8 @@ class Files(Collection):
 
             # Get files and folders in the specified folder
             base_query = {"file_path": clean_path, "trashed": {"$ne": True}, "is_vault": {"$ne": True}}
+            if device_folder is not None:
+                base_query["device_folder"] = device_rule(device_folder)
             query = build_query(base_query)
             logger.info(f"Executing file query: {query}")
 
@@ -515,6 +533,7 @@ class Files(Collection):
                 latitude=file_dict.get("latitude"),
                 longitude=file_dict.get("longitude"),
                 duration=file_dict.get("duration"),
+                device_folder=file_dict.get("device_folder"),
             )
 
         if page is not None or page_size is not None:

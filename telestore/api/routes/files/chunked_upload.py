@@ -138,6 +138,8 @@ class InitUploadRequest(BaseModel):
     taken_at: Optional[str] = None
     # A video's length in seconds (the phone's backup sends it), for the "0:38" on Photos' tiles
     duration: Optional[float] = None
+    # The phone folder a backed-up photo comes from ("Camera"): Photos shows these as albums
+    device_folder: Optional[str] = None
     # Into a folder someone shared with the caller as editor: path is then inside that folder,
     # and the file belongs to the folder's owner
     share_id: Optional[str] = None
@@ -173,6 +175,12 @@ async def init_chunked_upload(req: InitUploadRequest, user: User = Depends(requi
         raise HTTPException(status_code=400, detail="Cannot upload files directly to Telegram Inbox, Trash, or Starred.")
     if req.filesize <= 0:
         raise HTTPException(status_code=400, detail="Empty files can't be uploaded (Telegram can't store them)")
+    # An app not updated yet backs up into the old /Home/Phone Backup folders: Photos' library now
+    from telestore.services import photo_library
+    if not req.share_id:
+        target, folder = photo_library.library_target(req.path or "/Home")
+        req = req.model_copy(update={"path": target,
+                                     "device_folder": photo_library.device_folder_name(req.device_folder) or folder})
 
     # The same file to the same folder after a page reload: continue where it stopped
     old = _active_upload_sessions.get(req.resume_upload_id or "")
@@ -196,6 +204,7 @@ async def init_chunked_upload(req: InitUploadRequest, user: User = Depends(requi
         "path": req.path or "/Home",
         "taken_at": _taken_at(req.taken_at),
         "duration": req.duration if req.duration and 0 < req.duration <= 7 * 86400 else None,
+        "device_folder": req.device_folder,
         "user_id": str(user.telegram_user_id),
         "uploader": uploader,
         "created_at": datetime.datetime.utcnow().isoformat(),
@@ -349,7 +358,7 @@ async def _process_upload_completion(upload_id: str, session: dict) -> None:
             )
             extra = {"is_split": True, "total_parts": len(parts)}
         file_doc = database.Files.find_one({"chat_id": chat_id, "file_unique_id": unique_id, "file_name": session["filename"], "trashed": {"$ne": True}})
-        known = {k: session[k] for k in ("taken_at", "duration") if session.get(k)}
+        known = {k: session[k] for k in ("taken_at", "duration", "device_folder") if session.get(k)}
         if file_doc and known:
             database.Files.update_one({"_id": file_doc["_id"]}, {"$set": known})
         session["result_file"] = {

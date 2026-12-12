@@ -25,6 +25,7 @@ from telestore.api.routes.media import router as media_router
 from telestore.api.routes.archive import router as archive_router
 from telestore.api.routes.vault import router as vault_router
 from telestore.api.routes.photos_locked import router as photos_locked_router
+from telestore.api.routes.photo_albums import router as photo_albums_router
 from telestore.api.routes.playlists import router as playlists_router
 from telestore.api.routes.remote_transfer import router as remote_transfer_router
 from telestore.api.routes.cloud import router as cloud_router
@@ -71,6 +72,17 @@ async def startup_event():
             logger.info(f"{moved} starred photo(s) and video(s) became Photos favourites")
     except Exception as e:
         logger.warning(f"Couldn't set up Photos favourites: {e}")
+
+    try:
+        from telestore.services import photo_library
+        from telestore.services.remote_transfer_manager.helpers import get_remote_db
+        done = photo_library.migrate(
+            get_remote_db()["Files"], get_remote_db()["PhotoAlbums"], get_remote_db()["ServerSettings"],
+            lambda owner: database.Files.add_folder(photo_library.LIBRARY_NAME, photo_library.LIBRARY_PARENT, owner))
+        if done:
+            logger.info(f"Photos library set up in {photo_library.LIBRARY}: {done}")
+    except Exception as e:
+        logger.warning(f"Couldn't set up the Photos library: {e}")
     
     # Run startup cleanup for any stale upload files (> 5 minutes old from previous crashes)
     cleanup_stale_upload_files(max_age_seconds=300)
@@ -183,6 +195,8 @@ app.include_router(vault_router)
 app.include_router(vault_router, prefix="/api")
 app.include_router(photos_locked_router)
 app.include_router(photos_locked_router, prefix="/api")
+app.include_router(photo_albums_router)
+app.include_router(photo_albums_router, prefix="/api")
 app.include_router(remote_transfer_router)
 app.include_router(remote_transfer_router, prefix="/api")
 app.include_router(cloud_router)
