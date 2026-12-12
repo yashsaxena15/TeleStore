@@ -4,7 +4,9 @@
 // PhotoHeadings.kt, PhotosView.kt) so both read the same.
 
 /** Where the phone backup puts photos and videos; Photos shows only this folder tree. */
-export const PHOTOS_FOLDER = "/Home/Phone Backup";
+// Every photo and video is in this one folder; albums are lists of photos in it (the server's
+// photo_library), and the phone folders they were backed up from show as albums of their own
+export const PHOTOS_FOLDER = "/Home/TeleStore Photos";
 
 const fmt = (options) => new Intl.DateTimeFormat("en-US", options);
 const SAME_YEAR = fmt({ weekday: "short", month: "short", day: "numeric" });
@@ -208,24 +210,29 @@ export function comfortableRows(tiles) {
     return out;
 }
 
-/** The folder whose photos show for a view: all of the backup, or one album (a folder in it). */
-export function photosUnder(view) {
-    return view?.kind === "album" ? `${PHOTOS_FOLDER}/${view.name}` : PHOTOS_FOLDER;
+/** What a view lists: the library, one album ({ album: id }) or one phone folder ({ deviceFolder }). */
+export function photosSource(view) {
+    if (view?.kind === "album") return { under: PHOTOS_FOLDER, album: view.id };
+    if (view?.kind === "folder") return { under: PHOTOS_FOLDER, deviceFolder: view.name };
+    return { under: PHOTOS_FOLDER };
 }
 
-/** Album names (the backup's folders, one per phone album), A to Z. */
-export function albumNames(files) {
-    return (files || [])
-        .filter((f) => (f.file_type || f.type) === "folder")
-        .map((f) => f.file_name || f.name)
-        .filter(Boolean)
-        .sort((a, b) => a.localeCompare(b));
+/** The listing's cache key for a view (albums and phone folders each their own). */
+export function photosKey(view) {
+    if (view?.kind === "album") return `album:${view.id}`;
+    if (view?.kind === "folder") return `folder:${view.name}`;
+    return PHOTOS_FOLDER;
+}
+
+/** "12 items" under an album's or a folder's name. */
+export function itemCount(count) {
+    return `${count} ${count === 1 ? "item" : "items"}`;
 }
 
 /** "Camera · 12 items", "Starred · 3 items", "120 items from your phone backup". */
 export function photosSubtitle(view, count) {
     const items = `${count} ${count === 1 ? "item" : "items"}`;
-    if (view?.kind === "album") return `${view.name} · ${items}`;
+    if (view?.kind === "album" || view?.kind === "folder") return `${view.name} · ${items}`;
     if (view?.kind === "starred") return `Starred · ${items}`;
     return `${items} from your phone backup`;
 }

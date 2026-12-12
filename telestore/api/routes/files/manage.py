@@ -74,6 +74,22 @@ async def move_file_route(request: MoveFileRequest, http: Request, user: User = 
         if database.Files.is_trashed_folder_path(request.target_path, user_id):
             raise HTTPException(status_code=400, detail="That folder is in Trash. Restore it first, then move items into it.")
 
+        # An app not updated yet adds a photo to an album by moving it into an old /Home/Phone Backup
+        # folder: it goes into Photos' library and that album instead (see photo_library)
+        from telestore.services import photo_library
+        old_folder = photo_library.old_backup_folder(request.target_path)
+        if old_folder is not None and file_data.get("file_type") != "folder":
+            database.Files.update_one({"_id": ObjectId(request.file_id), "owner_id": user_id},
+                                      {"$set": {"file_path": photo_library.LIBRARY, "is_vault": False}})
+            if old_folder and old_folder.lower() != photo_library.UPLOADS \
+                    and old_folder.lower() not in photo_library.DEVICE_FOLDERS:
+                from telestore.api.routes.photo_albums import albums_for
+                try:
+                    albums_for(user).add_by_name(old_folder, [request.file_id])
+                except photo_library.AlbumError as e:
+                    raise HTTPException(status_code=e.status, detail=str(e))
+            return {"message": "File moved successfully"}
+
         # Update the file's path and modified date
         is_target_vault = request.target_path.startswith("/Vault") or request.target_path == "Vault"
         update_fields = {

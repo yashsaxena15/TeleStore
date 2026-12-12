@@ -30,6 +30,8 @@ async def get_all_files_route(
     q: Optional[str] = Query(default=None, max_length=200, description="Search names in all your folders (path is ignored)"),
     kind: Optional[str] = Query(default=None, description="With path=all: only video, photo, audio or document files"),
     under: Optional[str] = Query(default=None, max_length=500, description="With path=all: only files inside this /Home folder and its subfolders"),
+    album: Optional[str] = Query(default=None, max_length=40, description="With path=all: only the photos and videos in this Photos album"),
+    device_folder: Optional[str] = Query(default=None, max_length=100, description="With path=all: only photos backed up from this phone folder"),
     user: User = Depends(require_auth)
 ):
     try:
@@ -77,6 +79,25 @@ async def get_all_files_route(
             except Exception as sync_err:
                 logger.warning(f"[FILES_ROUTE] Inbox catchup error: {sync_err}")
 
+        # Photos' library (see photo_library): an album's photos, and the old phone backup folder of an
+        # app not updated yet read as the library
+        from telestore.services import photo_library
+        album_ids = None
+        if album and path == "all":
+            from telestore.api.routes.photo_albums import albums_for
+            try:
+                album_ids = albums_for(user).file_ids(album)
+            except photo_library.AlbumError as e:
+                raise HTTPException(status_code=e.status, detail=str(e))
+        if device_folder is not None:
+            device_folder = photo_library.device_folder_name(device_folder) or ""
+        old = photo_library.old_listing(path)
+        if old is not None:
+            path = old["path"]
+            if device_folder is None:
+                device_folder = old["device_folder"]
+        under = photo_library.old_under(under)
+
         is_paginated = (page is not None or page_size is not None)
         if is_paginated:
             p = max(1, page or 1)
@@ -91,10 +112,13 @@ async def get_all_files_route(
                 folders_first=True,
                 q=q,
                 kind=kind,
-                under=under
+                under=under,
+                album_ids=album_ids,
+                device_folder=device_folder
             )
         else:
-            files_data = database.Files.get_files_by_path(path=path, owner_id=user_id, q=q, kind=kind, under=under)
+            files_data = database.Files.get_files_by_path(path=path, owner_id=user_id, q=q, kind=kind, under=under,
+                                                          album_ids=album_ids, device_folder=device_folder)
             total_items = len(files_data)
 
         files_list = []
