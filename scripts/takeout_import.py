@@ -736,9 +736,10 @@ class Importer:
     photo whose JSON was read already gets its date and phone folder with the upload; one whose JSON
     is further on (often in another zip) gets them when that JSON goes by."""
 
-    def __init__(self, source, state: State, api: Api, streams: int = 2, waiting: int = 6, poll: float = 2.0):
+    def __init__(self, source, state: State, api: Api, streams: int = 2, waiting: int = 6, poll: float = 2.0,
+                 jsons_first: bool = True):
         self.source, self.state, self.api = source, state, api
-        self.streams, self.poll = streams, poll
+        self.streams, self.poll, self.jsons_first = streams, poll, jsons_first
         self.slots = threading.BoundedSemaphore(waiting)  # uploads the server is still saving
         self.finishers = ThreadPoolExecutor(waiting)
         self.album_ids: Dict[str, str] = {}
@@ -873,9 +874,9 @@ class Importer:
             raise
         self.finishers.submit(self._saved, row, upload_id, sent)
 
-    def _work(self, zip_name: str) -> List[tuple]:
+    def _work(self, zip_name: str, jsons_only: bool = False) -> List[tuple]:
         """What to read in the zip, in order: ("photo", row) to upload, ("json", entry) to read."""
-        work = [("photo", r) for r in self.state.items("zip = ? AND status = 'pending'", (zip_name,))]
+        work = [] if jsons_only else [("photo", r) for r in self.state.items("zip = ? AND status = 'pending'", (zip_name,))]
         with self.state.lock:
             rows = self.state.db.execute(
                 "SELECT DISTINCT sc_path, sc_offset, sc_csize, size, sc_crc, sc_method FROM items "
@@ -883,10 +884,10 @@ class Importer:
         work += [("json", Entry(zip_name, p, o, c, 0, crc, m)) for p, o, c, _s, crc, m in rows]
         return sorted(work, key=lambda w: w[1]["offset"] if w[0] == "photo" else w[1].offset)
 
-    def _zip(self, zip_name: str):
+    def _zip(self, zip_name: str, jsons_only: bool = False):
         tries = 0
         while not self.stop.is_set():
-            work = self._work(zip_name)
+            work = self._work(zip_name, jsons_only)
             if not work:
                 return
             start = lambda w: w[1]["offset"] if w[0] == "photo" else w[1].offset  # noqa: E731
@@ -956,6 +957,13 @@ class Importer:
                       {r["sc_zip"] for r in self.state.items("status != 'done'") if r["sc_zip"]})
         try:
             with ThreadPoolExecutor(self.streams) as pool:
+                # First the JSONs (a fraction of the zips), so every photo comes with its date: none sit
+                # in Today for hours waiting for theirs
+                if self.jsons_first:
+                    log.info("reading Google's JSONs first")
+                    for f in [pool.submit(self._zip, z, True) for z in zips]:
+                        f.result()
+                    log.info("JSONs read; now the photos")
                 for f in [pool.submit(self._zip, z) for z in zips]:
                     f.result()
         except KeyboardInterrupt:
