@@ -737,9 +737,9 @@ class Importer:
     is further on (often in another zip) gets them when that JSON goes by."""
 
     def __init__(self, source, state: State, api: Api, streams: int = 2, waiting: int = 6, poll: float = 2.0,
-                 jsons_first: bool = True):
+                 jsons_first: bool = True, json_streams: int = 6):
         self.source, self.state, self.api = source, state, api
-        self.streams, self.poll, self.jsons_first = streams, poll, jsons_first
+        self.streams, self.poll, self.jsons_first, self.json_streams = streams, poll, jsons_first, json_streams
         self.slots = threading.BoundedSemaphore(waiting)  # uploads the server is still saving
         self.finishers = ThreadPoolExecutor(waiting)
         self.album_ids: Dict[str, str] = {}
@@ -879,9 +879,10 @@ class Importer:
         work = [] if jsons_only else [("photo", r) for r in self.state.items("zip = ? AND status = 'pending'", (zip_name,))]
         with self.state.lock:
             rows = self.state.db.execute(
-                "SELECT DISTINCT sc_path, sc_offset, sc_csize, size, sc_crc, sc_method FROM items "
+                "SELECT DISTINCT sc_path, sc_offset, sc_csize, sc_crc, sc_method FROM items "
                 "WHERE sc_zip = ? AND status != 'done' AND sc_path NOT IN (SELECT path FROM sidecars)", (zip_name,)).fetchall()
-        work += [("json", Entry(zip_name, p, o, c, 0, crc, m)) for p, o, c, _s, crc, m in rows]
+        # (a JSON two photos share, as a motion photo's .MP and .MP.jpg do, is read once)
+        work += [("json", Entry(zip_name, p, o, c, 0, crc, m)) for p, o, c, crc, m in rows]
         return sorted(work, key=lambda w: w[1]["offset"] if w[0] == "photo" else w[1].offset)
 
     def _zip(self, zip_name: str, jsons_only: bool = False):
@@ -956,14 +957,15 @@ class Importer:
         zips = sorted({r["zip"] for r in self.state.items("status != 'done'")} |
                       {r["sc_zip"] for r in self.state.items("status != 'done'") if r["sc_zip"]})
         try:
-            with ThreadPoolExecutor(self.streams) as pool:
-                # First the JSONs (a fraction of the zips), so every photo comes with its date: none sit
-                # in Today for hours waiting for theirs
-                if self.jsons_first:
-                    log.info("reading Google's JSONs first")
+            # First the JSONs (a fraction of the zips), so every photo comes with its date: none sit in
+            # Today for hours waiting for theirs. Many short reads: more side by side (opening each is slow)
+            if self.jsons_first:
+                log.info("reading Google's JSONs first")
+                with ThreadPoolExecutor(self.json_streams) as pool:
                     for f in [pool.submit(self._zip, z, True) for z in zips]:
                         f.result()
-                    log.info("JSONs read; now the photos")
+                log.info("JSONs read; now the photos")
+            with ThreadPoolExecutor(self.streams) as pool:
                 for f in [pool.submit(self._zip, z) for z in zips]:
                     f.result()
         except KeyboardInterrupt:

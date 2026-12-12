@@ -244,6 +244,17 @@ def test_without_reading_the_jsons_first_a_late_json_still_lands(tmp_path):
     assert f["taken_at"] is None and server.final(fid)["taken_at"] == "2023-11-14T22:13:20"
 
 
+def test_a_json_two_photos_share_is_read_once(tmp_path):
+    files = {
+        "Photos from 2025/PXL_2.MP": b"v" * 25,
+        "Photos from 2025/PXL_2.MP.jpg": b"s" * 25 + b"!",
+        "Photos from 2025/PXL_2.MP.jpg.supplemental-metadata.json": sidecar("PXL_2.MP.jpg"),
+    }
+    server, _, counts, state = run(tmp_path, files, split=1)
+    assert counts == {"done": 2} and len(state.items()) == 2
+    assert {server.final(fid)["taken_at"] for fid in server.files} == {"2023-11-14T22:13:20"}
+
+
 def test_a_damaged_file_fails_alone(tmp_path, monkeypatch):
     files = {"Photos from 2024/a.jpg": b"a" * 20, "Photos from 2024/b.jpg": b"b" * 20}
     zips = tmp_path / "zips"
