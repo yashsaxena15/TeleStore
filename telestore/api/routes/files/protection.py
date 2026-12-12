@@ -140,6 +140,8 @@ class PhotoMetaRequest(BaseModel):
     longitude: Optional[float] = None
     # A video's length in seconds, when the app knows it (the phone's copy) and the server doesn't
     duration: Optional[float] = None
+    # The phone folder it was backed up from ("Camera"): Photos shows these as albums
+    device_folder: Optional[str] = None
 
 
 @router.post("/{file_id}/photo-meta")
@@ -180,6 +182,13 @@ async def photo_meta(file_id: str, body: PhotoMetaRequest, user: User = Depends(
         if body.duration is None or not (0 < body.duration <= 7 * 86400):
             raise HTTPException(status_code=400, detail="That length isn't valid.")
         changes["duration"] = round(body.duration, 3)
+    if "device_folder" in sent:
+        from telestore.services.photo_library import device_folder_name
+        folder = device_folder_name(body.device_folder)
+        if folder:
+            changes["device_folder"] = folder
+        else:
+            unset["device_folder"] = ""
     if changes or unset:
         database.Files.update_one({"_id": doc["_id"]}, {k: v for k, v in (("$set", changes), ("$unset", unset)) if v})
     return {
@@ -192,6 +201,7 @@ async def photo_meta(file_id: str, body: PhotoMetaRequest, user: User = Depends(
         "latitude": changes.get("latitude", doc.get("latitude")),
         "longitude": changes.get("longitude", doc.get("longitude")),
         "duration": changes.get("duration", doc.get("duration")),
+        "device_folder": changes.get("device_folder", None if "device_folder" in unset else doc.get("device_folder")),
     }
 
 

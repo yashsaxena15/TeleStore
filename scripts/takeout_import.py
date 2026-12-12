@@ -627,15 +627,18 @@ class Api:
 
 
 # ── Remembering what's done ──────────────────────────────────────────────────
+# An item's status: pending → uploading → saved → (its JSON not read yet: needs_json) → done; or failed.
 class State:
     def __init__(self, path: str):
         self.db = sqlite3.connect(path, check_same_thread=False)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS items (
                 key TEXT PRIMARY KEY, zip TEXT, path TEXT, offset INTEGER, csize INTEGER, size INTEGER,
                 crc INTEGER, method INTEGER, name TEXT, details TEXT, albums TEXT, locked INTEGER,
-                status TEXT DEFAULT 'pending', file_id TEXT, error TEXT, updated REAL);
+                sc_zip TEXT, sc_path TEXT, sc_offset INTEGER, sc_csize INTEGER, sc_crc INTEGER, sc_method INTEGER,
+                existing INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', file_id TEXT, error TEXT, updated REAL);
+            CREATE TABLE IF NOT EXISTS sidecars (path TEXT PRIMARY KEY, data TEXT);
             CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
         """)
 
@@ -650,11 +653,13 @@ class State:
 
     def save_plan(self, rows: List[tuple]):
         with self.lock, self.db:
-            self.db.executemany("""INSERT INTO items (key, zip, path, offset, csize, size, crc, method, name, details, albums, locked)
-                                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            self.db.executemany("""INSERT INTO items (key, zip, path, offset, csize, size, crc, method, name, details, albums, locked,
+                                   sc_zip, sc_path, sc_offset, sc_csize, sc_crc, sc_method) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                                    ON CONFLICT(key) DO UPDATE SET zip=excluded.zip, path=excluded.path, offset=excluded.offset,
                                    csize=excluded.csize, method=excluded.method, name=excluded.name, details=excluded.details,
-                                   albums=excluded.albums, locked=excluded.locked""", rows)
+                                   albums=excluded.albums, locked=excluded.locked, sc_zip=excluded.sc_zip, sc_path=excluded.sc_path,
+                                   sc_offset=excluded.sc_offset, sc_csize=excluded.sc_csize, sc_crc=excluded.sc_crc,
+                                   sc_method=excluded.sc_method""", rows)
 
     def items(self, where: str = "1", args: tuple = ()) -> List[dict]:
         with self.lock:
@@ -662,10 +667,22 @@ class State:
             cols = [c[0] for c in cur.description]
             return [dict(zip(cols, r)) for r in cur.fetchall()]
 
-    def mark(self, key, status, file_id=None, error=None):
+    def item(self, key) -> dict:
+        return self.items("key = ?", (key,))[0]
+
+    def mark(self, key, status, file_id=None, error=None, existing=None):
         with self.lock, self.db:
-            self.db.execute("UPDATE items SET status=?, file_id=COALESCE(?, file_id), error=?, updated=? WHERE key=?",
-                            (status, file_id, error, time.time(), key))
+            self.db.execute("UPDATE items SET status=?, file_id=COALESCE(?, file_id), error=?, existing=COALESCE(?, existing), "
+                            "updated=? WHERE key=?", (status, file_id, error, existing, time.time(), key))
+
+    def sidecar(self, path) -> Optional[dict]:
+        with self.lock:
+            row = self.db.execute("SELECT data FROM sidecars WHERE path=?", (path,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_sidecar(self, path, data: dict):
+        with self.lock, self.db:
+            self.db.execute("INSERT OR REPLACE INTO sidecars VALUES (?, ?)", (path, json.dumps(data)))
 
     def counts(self) -> Dict[str, int]:
         with self.lock:
@@ -673,55 +690,39 @@ class State:
 
 
 # ── Scan ─────────────────────────────────────────────────────────────────────
-def scan(source, state: State, threads: int = 16) -> dict:
-    """Reads the zips' tables of contents and the JSONs, and remembers what to import."""
+def scan(source, state: State, threads: int = 8) -> dict:
+    """Reads the zips' tables of contents (a few reads each) and remembers what to import, and where
+    each photo's JSON is. The JSONs themselves are read during the import, as the zips go by."""
     names = source.zips()
     log.info(f"{len(names)} zips; reading their tables of contents")
     with ThreadPoolExecutor(min(threads, max(1, len(names)))) as pool:
         entries = [e for toc in pool.map(lambda n: table_of_contents(source, n), names) for e in toc]
     items, album_meta = plan(entries)
-    wanted: Dict[str, List[Entry]] = {}
-    for it in items:
-        if it.sidecar:
-            wanted.setdefault(it.sidecar.zip, []).append(it.sidecar)
+    titles = {}
+    by_zip: Dict[str, List[Entry]] = {}
     for e in album_meta.values():
-        wanted.setdefault(e.zip, []).append(e)
-    log.info(f"{len(items)} photos and videos; reading {sum(len(v) for v in wanted.values())} JSONs")
-    texts: Dict[Entry, bytes] = {}
-    jobs = []
-    for zip_name, es in wanted.items():  # several reads per zip, side by side
-        es = sorted(es, key=lambda e: e.offset)
-        step = max(1, len(es) // 4)
-        jobs += [es[i:i + step] for i in range(0, len(es), step)]
-    with ThreadPoolExecutor(threads) as pool:
-        for got in pool.map(lambda es: read_small(source, es), jobs):
-            texts.update(got)
-
-    def parsed(e: Optional[Entry]) -> Optional[dict]:
-        if e is None or e not in texts:
-            return None
-        try:
-            return json.loads(texts[e].decode("utf-8"))
-        except ValueError:
-            return None
-
-    titles = {folder: (parsed(e) or {}).get("title") or "" for folder, e in album_meta.items()}
+        by_zip.setdefault(e.zip, []).append(e)
+    for es in by_zip.values():
+        for e, data in read_small(source, es).items():
+            try:
+                titles[e.folder] = json.loads(data.decode("utf-8")).get("title") or ""
+            except ValueError:
+                pass
     folders = {f for it in items for f in it.albums}
     names_by_folder = album_names(folders, titles)
-    rows, no_json = [], 0
+    rows = []
     for it in items:
-        d = details(parsed(it.sidecar))
-        if it.sidecar is None or parsed(it.sidecar) is None:
-            no_json += 1
-        if it.archived:
-            d["archived"] = True
-        e = it.entry
+        e, sc = it.entry, it.sidecar
+        d = {"archived": True} if it.archived else {}
         rows.append((it.key, e.zip, e.path, e.offset, e.csize, e.size, e.crc, e.method, it.name, json.dumps(d),
-                     json.dumps(sorted({names_by_folder[f] for f in it.albums})), int(it.locked)))
+                     json.dumps(sorted({names_by_folder[f] for f in it.albums})), int(it.locked),
+                     sc.zip if sc else None, sc.path if sc else None, sc.offset if sc else None,
+                     sc.csize if sc else None, sc.crc if sc else None, sc.method if sc else None))
     state.save_plan(rows)
     summary = {
         "zips": len(names), "files_in_zips": sum(1 for e in entries if e.in_photos and not e.name.endswith(".json")),
-        "to_import": len(items), "bytes": sum(it.entry.size for it in items), "without_json": no_json,
+        "to_import": len(items), "bytes": sum(it.entry.size for it in items),
+        "without_json": sum(1 for it in items if it.sidecar is None),
         "archived": sum(1 for it in items if it.archived), "locked": sum(1 for it in items if it.locked),
         "albums": {names_by_folder[f]: sum(1 for it in items if f in it.albums) for f in sorted(folders)},
     }
@@ -731,43 +732,82 @@ def scan(source, state: State, threads: int = 16) -> dict:
 
 # ── Run ──────────────────────────────────────────────────────────────────────
 class Importer:
+    """Streams each zip once: photos are uploaded as they go by, and the JSONs read on the way. A
+    photo whose JSON was read already gets its date and phone folder with the upload; one whose JSON
+    is further on (often in another zip) gets them when that JSON goes by."""
+
     def __init__(self, source, state: State, api: Api, streams: int = 2, waiting: int = 6, poll: float = 2.0):
         self.source, self.state, self.api = source, state, api
         self.streams, self.poll = streams, poll
         self.slots = threading.BoundedSemaphore(waiting)  # uploads the server is still saving
         self.finishers = ThreadPoolExecutor(waiting)
         self.album_ids: Dict[str, str] = {}
+        self.album_lock = threading.Lock()
+        self.json_lock = threading.Lock()  # a JSON read while its photo is being saved is never missed
         self.sent = 0
         self.started = time.time()
         self.stop = threading.Event()
 
     def _album(self, name: str) -> str:
         key = name.casefold()
-        if key not in self.album_ids:
-            self.album_ids.update(self.api.albums())
-        if key not in self.album_ids:
-            try:
-                self.album_ids[key] = self.api.create_album(name)
-            except ApiError as e:
-                if e.status != 409:
-                    raise
+        with self.album_lock:
+            if key not in self.album_ids:
                 self.album_ids.update(self.api.albums())
-        return self.album_ids[key]
+            if key not in self.album_ids:
+                try:
+                    self.album_ids[key] = self.api.create_album(name)
+                except ApiError as e:
+                    if e.status != 409:
+                        raise
+                    self.album_ids.update(self.api.albums())
+            return self.album_ids[key]
 
-    def _finish(self, row: dict, file_id: str, existing: bool = False):
-        """Google's details on a saved photo: favourite, Archive, caption, location, albums, Locked folder."""
-        d = json.loads(row["details"] or "{}")
-        fields = {k: d[k] for k in ("favorite", "archived", "caption") if d.get(k)}
-        if not existing and "latitude" in d:
-            fields.update(latitude=d["latitude"], longitude=d["longitude"])
-        if fields:
-            self.api.photo_meta(file_id, fields)
+    def _details_from_json(self, row: dict, sc: Optional[dict]) -> dict:
+        """What Google's JSON adds: the photo's date, place and phone folder only on photos imported
+        from Google (a phone-backup photo keeps its own)."""
+        d = details(sc)
+        keep = ("favorite", "archived", "caption") if row["existing"] else \
+            ("taken_at", "favorite", "archived", "caption", "latitude", "longitude", "device_folder")
+        return {k: d[k] for k in keep if k in d}
+
+    def _finish(self, row: dict, file_id: str, sent_with_upload: Optional[dict] = None):
+        """On a saved photo: Archive (from its folder), albums, Locked folder; then Google's JSON when
+        it has been read (else when it goes by)."""
+        flags = json.loads(row["details"] or "{}")
+        if flags.get("archived"):
+            self.api.photo_meta(file_id, {"archived": True})
         if not row["locked"]:
             for name in json.loads(row["albums"] or "[]"):
                 self.api.add_to_album(self._album(name), [file_id])
         else:
             self.api.lock([file_id])
+        with self.json_lock:
+            sc = self.state.sidecar(row["sc_path"]) if row["sc_path"] else None
+            if sc is None and row["sc_path"]:
+                self.state.mark(row["key"], "needs_json", file_id=file_id)
+                return
+        self._apply_json(row, file_id, sc, sent_with_upload or {})
+
+    def _apply_json(self, row: dict, file_id: str, sc: Optional[dict], already: dict):
+        fields = {k: v for k, v in self._details_from_json(row, sc).items() if already.get(k) != v}
+        if fields:
+            self.api.photo_meta(file_id, fields)
         self.state.mark(row["key"], "done", file_id=file_id)
+
+    def _json_read(self, entry: Entry, data: bytes):
+        """A JSON went by: remembered, and put on its photos that are saved already."""
+        try:
+            sc = json.loads(data.decode("utf-8"))
+        except ValueError:
+            sc = {}
+        with self.json_lock:
+            self.state.save_sidecar(entry.path, sc)
+            waiting = self.state.items("sc_path = ? AND status = 'needs_json'", (entry.path,))
+        for row in waiting:
+            try:
+                self._apply_json(row, row["file_id"], sc, {})
+            except Exception as e:
+                log.error(f"{row['name']}: {e}")
 
     def already_there(self, rows: List[dict]) -> List[dict]:
         """Photos the library has already (the phone's backup, or an earlier run): not uploaded again."""
@@ -779,12 +819,13 @@ class Importer:
                 continue
             file_id = self.api.find(row["name"], row["size"])
             if file_id:
-                self._finish(row, file_id, existing=True)
+                self.state.mark(row["key"], "saved", file_id=file_id, existing=1)
+                self._finish(self.state.item(row["key"]), file_id)
             else:  # there, but out of reach (the Locked folder): leave it
                 self.state.mark(row["key"], "done", error="already in the library")
         return left
 
-    def _saved(self, row: dict, upload_id: str):
+    def _saved(self, row: dict, upload_id: str, sent: dict):
         try:
             deadline = time.time() + 6 * 3600
             while time.time() < deadline:
@@ -792,7 +833,7 @@ class Importer:
                 if st.get("status") == "completed":
                     file_id = str((st.get("file") or {}).get("id") or "")
                     self.state.mark(row["key"], "saved", file_id=file_id)
-                    self._finish(row, file_id)
+                    self._finish(row, file_id, sent)
                     return
                 if st.get("status") == "error":
                     raise IOError(st.get("error") or "the server couldn't save it")
@@ -805,11 +846,12 @@ class Importer:
             self.slots.release()
 
     def _upload(self, row: dict, data: Iterator[bytes]):
-        d = json.loads(row["details"] or "{}")
+        sc = self.state.sidecar(row["sc_path"]) if row["sc_path"] else None
+        sent = {k: v for k, v in self._details_from_json(row, sc).items() if k in ("taken_at", "device_folder")} if sc else {}
         self.slots.acquire()
         upload_id = None
         try:
-            started = self.api.init(row["name"], row["size"], d.get("taken_at"), d.get("device_folder"))
+            started = self.api.init(row["name"], row["size"], sent.get("taken_at"), sent.get("device_folder"))
             upload_id, size = started["upload_id"], int(started["chunk_size"])
             self.state.mark(row["key"], "uploading")
             buf, index = bytearray(), 0
@@ -829,26 +871,45 @@ class Importer:
                 self.api.abort(upload_id)
             self.slots.release()
             raise
-        self.finishers.submit(self._saved, row, upload_id)
+        self.finishers.submit(self._saved, row, upload_id, sent)
 
-    def _zip(self, zip_name: str, rows: List[dict]):
-        """Streams the zip's stretches holding [rows], uploading each."""
-        rows = sorted(rows, key=lambda r: r["offset"])
+    def _work(self, zip_name: str) -> List[tuple]:
+        """What to read in the zip, in order: ("photo", row) to upload, ("json", entry) to read."""
+        work = [("photo", r) for r in self.state.items("zip = ? AND status = 'pending'", (zip_name,))]
+        with self.state.lock:
+            rows = self.state.db.execute(
+                "SELECT DISTINCT sc_path, sc_offset, sc_csize, size, sc_crc, sc_method FROM items "
+                "WHERE sc_zip = ? AND status != 'done' AND sc_path NOT IN (SELECT path FROM sidecars)", (zip_name,)).fetchall()
+        work += [("json", Entry(zip_name, p, o, c, 0, crc, m)) for p, o, c, _s, crc, m in rows]
+        return sorted(work, key=lambda w: w[1]["offset"] if w[0] == "photo" else w[1].offset)
+
+    def _zip(self, zip_name: str):
         tries = 0
-        while rows and not self.stop.is_set():
-            stretch_rows = [rows[0]]
-            for r in rows[1:]:
-                last = stretch_rows[-1]
-                if r["offset"] - (last["offset"] + last["csize"]) > STREAM_GAP:
+        while not self.stop.is_set():
+            work = self._work(zip_name)
+            if not work:
+                return
+            start = lambda w: w[1]["offset"] if w[0] == "photo" else w[1].offset  # noqa: E731
+            length = lambda w: w[1]["csize"] if w[0] == "photo" else w[1].csize  # noqa: E731
+            stretch_work = [work[0]]
+            for w in work[1:]:
+                if start(w) - (start(stretch_work[-1]) + length(stretch_work[-1])) > STREAM_GAP:
                     break
-                stretch_rows.append(r)
-            last = stretch_rows[-1]
-            end = min(self.source.size(zip_name), last["offset"] + last["csize"] + 64 * 1024)
-            stretch = Stretch(self.source, zip_name, stretch_rows[0]["offset"], end)
+                stretch_work.append(w)
+            end = min(self.source.size(zip_name), start(stretch_work[-1]) + length(stretch_work[-1]) + 64 * 1024)
+            stretch = Stretch(self.source, zip_name, start(stretch_work[0]), end)
             try:
-                for row in stretch_rows:
+                for kind, what in stretch_work:
                     if self.stop.is_set():
                         return
+                    if kind == "json":
+                        try:
+                            self._json_read(what, b"".join(stretch.entry(what)))
+                        except Damaged as e:
+                            log.warning(str(e))
+                            self.state.save_sidecar(what.path, {})
+                        continue
+                    row = what
                     entry = Entry(row["zip"], row["path"], row["offset"], row["csize"], row["size"], row["crc"], row["method"])
                     data = stretch.entry(entry)
                     try:
@@ -859,9 +920,8 @@ class Importer:
                     finally:
                         for _ in data:  # to the entry's end, so the next one can be read
                             pass
-                    rows.remove(row)
                     tries = 0
-            except (IOError, OSError) as e:  # the read broke: open a new one where it stopped
+            except (IOError, OSError) as e:  # the read broke: a new one from where it stopped
                 tries += 1
                 if tries > 5:
                     log.error(f"{zip_name}: giving up for now ({e}); run again to continue")
@@ -875,7 +935,8 @@ class Importer:
         while not self.stop.wait(60):
             c = self.state.counts()
             secs = max(1, time.time() - self.started)
-            log.info(f"progress: {c.get('done', 0)} done, {c.get('failed', 0)} failed, {c.get('pending', 0)} waiting · "
+            log.info(f"progress: {c.get('done', 0)} done, {c.get('needs_json', 0)} waiting for their JSON, "
+                     f"{c.get('failed', 0)} failed, {c.get('pending', 0)} to go · "
                      f"{self.sent / 1e9:.1f} GB sent, {self.sent / secs / 1e6:.1f} MB/s")
 
     def run(self) -> Dict[str, int]:
@@ -891,12 +952,11 @@ class Importer:
         todo = self.already_there(self.state.items("status = 'pending'"))
         log.info(f"{len(todo)} to upload ({sum(r['size'] for r in todo) / 1e9:.1f} GB)")
         threading.Thread(target=self._progress, daemon=True).start()
-        by_zip: Dict[str, List[dict]] = {}
-        for r in todo:
-            by_zip.setdefault(r["zip"], []).append(r)
+        zips = sorted({r["zip"] for r in self.state.items("status != 'done'")} |
+                      {r["sc_zip"] for r in self.state.items("status != 'done'") if r["sc_zip"]})
         try:
             with ThreadPoolExecutor(self.streams) as pool:
-                for f in [pool.submit(self._zip, z, rows) for z, rows in by_zip.items()]:
+                for f in [pool.submit(self._zip, z) for z in zips]:
                     f.result()
         except KeyboardInterrupt:
             self.stop.set()
@@ -904,6 +964,10 @@ class Importer:
         finally:
             self.finishers.shutdown(wait=True)
             self.stop.set()
+        # A JSON that couldn't be found or read: the photo stays as it came
+        for row in self.state.items("status = 'needs_json'"):
+            if row["sc_path"] and self.state.sidecar(row["sc_path"]) is not None:
+                self._apply_json(row, row["file_id"], self.state.sidecar(row["sc_path"]), {})
         return self.state.counts()
 
 

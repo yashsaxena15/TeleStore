@@ -62,6 +62,16 @@ class TestApi:
     def teardown_method(self):
         app.dependency_overrides.pop(require_auth, None)
 
+    def test_the_phone_folder_can_be_set_later(self, client):
+        doc = {"_id": ObjectId(), "owner_id": "42", "file_type": "photo"}
+        with patch("telestore.api.routes.files.protection.database") as db:
+            db.Files.find_one.return_value = doc
+            res = client.post(f"/files/{doc['_id']}/photo-meta", json={"device_folder": " Camera "})
+            assert res.json()["device_folder"] == "Camera"
+            assert db.Files.update_one.call_args.args[1] == {"$set": {"device_folder": "Camera"}}
+            client.post(f"/files/{doc['_id']}/photo-meta", json={"device_folder": "a/b"})
+            assert db.Files.update_one.call_args.args[1] == {"$unset": {"device_folder": ""}}
+
     def test_favourite_and_photos_trash_on_one_photo(self, client):
         doc = {"_id": ObjectId(), "owner_id": "42", "file_type": "photo", "starred": False}
         with patch("telestore.api.routes.files.protection.database") as db:
