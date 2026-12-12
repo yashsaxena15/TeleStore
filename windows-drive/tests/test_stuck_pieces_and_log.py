@@ -212,8 +212,8 @@ def test_the_whole_log_goes_out_oldest_first(home, tmp_path):
     _write_log(home, ["older"], "drive.log.1")
     _write_log(home, ["newest"])
     size = logs.bundle(str(tmp_path / "out.txt"))
-    text = (tmp_path / "out.txt").read_text()
-    assert size == len(text.encode()) and text.index("older") < text.index("newest")
+    data = (tmp_path / "out.txt").read_bytes()  # (bytes: Windows writes a log's lines with \r\n)
+    assert size == len(data) and data.index(b"older") < data.index(b"newest")
     assert logs.read_tail(1024).splitlines() == ["older", "newest"]
 
 
