@@ -224,9 +224,35 @@ def test_a_json_in_a_later_zip_than_its_photo_still_lands(tmp_path):
     counts = ti.Importer(ti.LocalSource(str(zips)), state, FakeApi(server), streams=1, poll=0).run() if ti.scan(
         ti.LocalSource(str(zips)), state) else None
     [(fid, f)] = server.by_name("late.jpg")
-    assert f["taken_at"] is None  # not known yet when it was uploaded
+    assert f["taken_at"] == "2023-11-14T22:13:20"  # its JSON was read first
     assert server.final(fid) == {"taken_at": "2023-11-14T22:13:20", "device_folder": "WhatsApp Images", "favorite": True}
     assert counts == {"done": 1}
+
+
+def test_without_reading_the_jsons_first_a_late_json_still_lands(tmp_path):
+    zips = tmp_path / "zips"
+    zips.mkdir()
+    with zipfile.ZipFile(zips / "takeout-001.zip", "w") as z:
+        z.writestr(f"{GP}/Photos from 2024/late.jpg", b"L" * 30)
+    with zipfile.ZipFile(zips / "takeout-002.zip", "w") as z:
+        z.writestr(f"{GP}/Photos from 2024/late.jpg.supplemental-metadata.json", sidecar("late.jpg"))
+    state = ti.State(str(tmp_path / "state.db"))
+    ti.scan(ti.LocalSource(str(zips)), state)
+    server = FakeServer()
+    ti.Importer(ti.LocalSource(str(zips)), state, FakeApi(server), streams=1, poll=0, jsons_first=False).run()
+    [(fid, f)] = server.by_name("late.jpg")
+    assert f["taken_at"] is None and server.final(fid)["taken_at"] == "2023-11-14T22:13:20"
+
+
+def test_a_json_two_photos_share_is_read_once(tmp_path):
+    files = {
+        "Photos from 2025/PXL_2.MP": b"v" * 25,
+        "Photos from 2025/PXL_2.MP.jpg": b"s" * 25 + b"!",
+        "Photos from 2025/PXL_2.MP.jpg.supplemental-metadata.json": sidecar("PXL_2.MP.jpg"),
+    }
+    server, _, counts, state = run(tmp_path, files, split=1)
+    assert counts == {"done": 2} and len(state.items()) == 2
+    assert {server.final(fid)["taken_at"] for fid in server.files} == {"2023-11-14T22:13:20"}
 
 
 def test_a_damaged_file_fails_alone(tmp_path, monkeypatch):
