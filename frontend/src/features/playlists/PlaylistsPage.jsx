@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowLeft, ArrowUp, ListMusic, Loader2, MoreVertical, Pencil, Play, Plus, Shuffle, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Loader2, MoreVertical, Pencil, Play, Plus, Shuffle, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { cn, formatBytes } from "@/lib/utils";
@@ -43,7 +43,7 @@ const PlaylistList = ({ onOpen }) => {
         }
     };
     return (<div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-      <PageHeader icon={ListMusic} title="Playlists" subtitle="The same playlists as in the Android app" actions={creating
+      <PageHeader logo="/music-logo.svg" title="Playlists" subtitle="The same playlists as in the Android app" actions={creating
             ? <NameForm confirm="Create" onSubmit={create} onCancel={() => setCreating(false)}/>
             : <Button size="sm" onClick={() => setCreating(true)}><Plus className="w-4 h-4 mr-1"/>New playlist</Button>}/>
       <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 sm:p-6">
