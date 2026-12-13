@@ -342,3 +342,23 @@ def test_a_read_that_breaks_in_the_middle_of_a_video_reads_it_again(tmp_path, mo
     assert sorted(f["name"] for f in server.files.values()) == ["big.mp4", "small.jpg"]
     assert [f["data"] for f in server.files.values() if f["name"] == "big.mp4"] == [files["Photos from 2024/big.mp4"]]
     assert counts == {"done": 2}
+
+
+def test_a_read_that_keeps_breaking_goes_on_from_where_it_stopped(tmp_path, monkeypatch):
+    video = os.urandom(20000)
+    files = {"Photos from 2024/long.mp4": video, "Photos from 2024/after.jpg": b"a" * 40}
+    zips = tmp_path / "zips"
+    make_takeout(zips, files, split=1)
+    real = ti.LocalSource.stream
+    opened = []
+
+    def short(self, name, start, end):  # every read stops after 3000 bytes
+        opened.append(start)
+        return real(self, name, start, min(end, start + 3000))
+
+    monkeypatch.setattr(ti.LocalSource, "stream", short)
+    monkeypatch.setattr(ti.time, "sleep", lambda s: None)
+    server, _, counts, _ = run(tmp_path, files)
+    assert [f["data"] for f in server.files.values() if f["name"] == "long.mp4"] == [video]
+    assert len(server.sessions) == 2  # one upload each: the video was never started again
+    assert counts == {"done": 2} and opened == sorted(opened)  # each read went on further along
