@@ -25,4 +25,10 @@ RUN useradd --uid ${TELESTORE_UID} --create-home telestore && \
     mkdir -p /app/temp_archives /app/cache /app/tg_files && \
     chown -R telestore:telestore /app
 USER telestore
+# Memory: uploads arrive in 20 MB pieces, and glibc keeps big freed buffers in per-thread pools
+# instead of giving them back, so the server grew to ~2.6 GB over a day of uploads (on a 6 GB VM,
+# where the out-of-memory guard then kills things). Buffers of 1 MB and up now come straight from
+# the system and go back when freed, and threads share at most two pools.
+ENV MALLOC_MMAP_THRESHOLD_=1048576 \
+    MALLOC_ARENA_MAX=2
 CMD ["python", "-m", "telestore"]
