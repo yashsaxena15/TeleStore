@@ -700,6 +700,11 @@ http.createServer((req, res) => {
         if (url.pathname.startsWith("/shares/") || url.pathname.startsWith("/share-links/")) return shareRoute(req, res, url, body);
         if (url.pathname.startsWith("/photos/locked/")) return lockedRoute(req, res, url, body);
         if (url.pathname.startsWith("/photos/albums")) return albumsRoute(req, res, url, body);
+        // Places map: two photos with a place (around Ahmedabad), none still being read
+        if (url.pathname === "/photos/places") {
+            const at = { ph1: [23.0225, 72.5714], ph3: [23.0301, 72.5802] };
+            return send(res, 200, { places: PHOTOS.filter((p) => at[p.id]).map((p) => ({ ...p, latitude: at[p.id][0], longitude: at[p.id][1] })), reading: 0 });
+        }
         if (url.pathname === "/files" && url.searchParams.get("path") === "photos/locked" && !LOCKED.unlocked) return send(res, 403, { detail: "Unlock your Locked folder first." });
         if (url.pathname.startsWith("/files/playlists")) {
             if (req.method !== "GET") requests.push({ method: req.method, path: url.pathname, body });
