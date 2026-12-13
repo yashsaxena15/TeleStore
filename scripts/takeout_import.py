@@ -332,16 +332,33 @@ def read_small(source, entries: List[Entry]) -> Dict[Entry, bytes]:
 class Stretch:
     """Reads entries one after another from one long read of a zip."""
 
+    REOPENS = 8  # reads opened again in a row, with nothing read between, before giving up
+
     def __init__(self, source, zip_name: str, start: int, end: int):
+        self.source, self.zip_name, self.end = source, zip_name, end
         self.raw = source.stream(zip_name, start, end)
         self.pos = start
+        self.reopens = 0
+
+    def _reopen(self, at: int):
+        """Google Drive drops a long read every 20 minutes or so: a new one goes on from the same
+        byte (the zip's data is one stream, so a video being uploaded carries on where it was)."""
+        self.reopens += 1
+        if self.reopens > self.REOPENS:
+            raise IOError("the zip ended early (connection lost?)")
+        log.warning(f"{self.zip_name}: the read stopped at {at}; going on from there")
+        self.raw.close()
+        time.sleep(5 * self.reopens)
+        self.raw = self.source.stream(self.zip_name, at, self.end)
 
     def _read(self, n: int) -> bytes:
         out = bytearray()
         while len(out) < n:
             got = self.raw.read(min(n - len(out), BLOCK))
             if not got:
-                raise IOError("the zip ended early (connection lost?)")
+                self._reopen(self.pos + len(out))
+                continue
+            self.reopens = 0
             out += got
         self.pos += n
         return bytes(out)
