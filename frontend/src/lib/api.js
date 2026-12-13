@@ -246,6 +246,8 @@ export const api = {
     // Photos' albums are lists of photos (a photo can be in many; out of an album it stays in Photos).
     // fetchAlbums: { albums: [{ id, name, count, cover }], folders: [{ name, count, cover }] }
     fetchAlbums: () => request('/photos/albums', { timeout: 15000, fallback: "Couldn't load your albums" }),
+    // fetchPlaces: { places: [file + latitude, longitude], reading: how many places are still being read }
+    fetchPlaces: () => request('/photos/places', { timeout: 30000, fallback: "Couldn't load your places" }),
     createAlbum: (name, fileIds = []) => post('/photos/albums', { name, file_ids: fileIds }, { fallback: "Couldn't create the album" }),
     renameAlbum: (id, name) => patch(`/photos/albums/${encodeURIComponent(id)}`, { name }, { fallback: "Couldn't rename the album" }),
     deleteAlbum: (id) => del(`/photos/albums/${encodeURIComponent(id)}`, { fallback: "Couldn't delete the album" }),

@@ -21,6 +21,7 @@ import { downloadItem, mediaUrl } from "./media";
 import { NO_ZOOM, panBy, toggleZoom, wheelFactor, zoomAt } from "./zoom";
 import { cachedPicture } from "@/features/explorer/Thumbnail";
 import { LOCKED_STATUS_KEY, useMoveToLocked } from "./LockedFolder";
+import { MiniMap } from "./places/MiniMap";
 
 /**
  * Smooth zoom for a photo or a playing video, like Google Photos: the wheel or a trackpad pinch
@@ -226,8 +227,9 @@ const DetailsPanel = ({ item, onClose, onChanged }) => {
     const camera = info ? cameraLabel(info.camera_make, info.camera_model) : "";
     const cells = exposureCells(info || {});
     const chips = fileChips(info || {});
-    const lat = info?.latitude;
-    const lon = info?.longitude;
+    // A video's details aren't read; one opened from the Places map knows its place
+    const lat = info?.latitude ?? item.lat;
+    const lon = info?.longitude ?? item.lon;
     const place = item.place || info?.place;
     const maps = lat != null && lon != null ? mapsUrl(lat, lon) : null;
     const stop = (e) => e.stopPropagation();
@@ -295,6 +297,9 @@ const DetailsPanel = ({ item, onClose, onChanged }) => {
         </div>
         {(place || lat != null) && <Button variant="ghost" size="sm" onClick={() => setLocating(true)}>Change</Button>}
       </div>
+      {lat != null && lon != null && (<a href={maps} target="_blank" rel="noopener noreferrer" className="block mx-4 mb-6" aria-label="Open in Maps">
+          <MiniMap lat={lat} lon={lon} item={item} zoom={14} bubble={60} className="h-56 rounded-3xl"/>
+        </a>)}
       <LocationDialog open={locating} onOpenChange={setLocating} initial={{ place: place || "", coords: lat != null && item.place ? `${lat}, ${lon}` : "" }} onSave={(name, at) => {
             setLocating(false);
             save(at ? { place: name, latitude: at[0], longitude: at[1] } : { place: name }, { place: name });
