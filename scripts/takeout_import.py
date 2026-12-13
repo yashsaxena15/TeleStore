@@ -546,20 +546,30 @@ class Api:
             s.headers["X-Auth-Token"] = self.token
         return s
 
+    BUSY_FOR = 6 * 3600  # how long to wait for a busy server before giving up on one file
+
     def call(self, method: str, path: str, tries: int = 6, **kw):
-        for attempt in range(tries):
+        attempt, busy_since = 0, None
+        while True:
             try:
                 r = self.http.request(method, self.base + path, timeout=600, **kw)
             except self._requests.RequestException as e:
-                if attempt == tries - 1:
+                attempt += 1
+                if attempt >= tries:
                     raise
                 log.warning(f"{method} {path}: {e}; trying again")
                 time.sleep(min(60, 3 * 2 ** attempt))
                 continue
-            if r.status_code == 429:  # the server's disk is full of uploads waiting for Telegram
+            if r.status_code == 429:
+                # The server's disk is full of uploads still going to Telegram (big videos take a
+                # while): wait for room, however many times it says so, up to BUSY_FOR
+                busy_since = busy_since or time.monotonic()
+                if time.monotonic() - busy_since > self.BUSY_FOR:
+                    raise ApiError(429, "the server stayed busy")
                 time.sleep(float(r.headers.get("Retry-After") or 10))
                 continue
             if r.status_code >= 500 and attempt < tries - 1:
+                attempt += 1
                 log.warning(f"{method} {path}: HTTP {r.status_code}; trying again")
                 time.sleep(min(60, 3 * 2 ** attempt))
                 continue
@@ -570,7 +580,6 @@ class Api:
                     detail = r.text[:200]
                 raise ApiError(r.status_code, str(detail))
             return r.json() if r.content else {}
-        raise ApiError(429, "the server stayed busy")
 
     def init(self, name, size, taken_at=None, device_folder=None) -> dict:
         body = {"filename": name, "filesize": size, "path": LIBRARY}

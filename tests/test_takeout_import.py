@@ -297,3 +297,27 @@ def test_the_bytes_arrive_whole_whatever_the_zip_layout(tmp_path, split):
     files = {f"Album {n}/v{n}.mp4": os.urandom(1000 + n) for n in range(5)}
     server, _, _, _ = run(tmp_path, files, split=split)
     assert sorted(f["data"] for f in server.files.values()) == sorted(files.values())
+
+
+def test_a_busy_server_is_waited_for_however_many_times_it_says_so(monkeypatch):
+    class Response:
+        def __init__(self, status):
+            self.status_code, self.headers, self.content = status, {"Retry-After": "0"}, b"{}"
+
+        def json(self):
+            return {}
+
+    answers = [429] * 20 + [200]
+
+    class Session:
+        def request(self, *a, **kw):
+            return Response(answers.pop(0))
+
+    api = ti.Api("http://server", "t")
+    api.local.s = Session()
+    monkeypatch.setattr(ti.time, "sleep", lambda s: None)
+    assert api.call("PUT", "/files/upload/chunk/u/0") == {} and not answers
+    answers[:] = [429] * 5
+    monkeypatch.setattr(ti.Api, "BUSY_FOR", -1)
+    with pytest.raises(ti.ApiError):
+        api.call("PUT", "/files/upload/chunk/u/0")
