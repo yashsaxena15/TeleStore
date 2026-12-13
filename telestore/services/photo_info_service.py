@@ -118,21 +118,32 @@ def extract(data: bytes) -> dict:
     return info
 
 
+class FetchError(ValueError):
+    """The file itself couldn't be fetched (as opposed to read as a photo)."""
+
+
 def _fetch(url: str, limit: Optional[int]) -> bytes:
     headers = {"Range": f"bytes=0-{limit - 1}"} if limit else {}
-    with requests.get(url, headers=headers, stream=True, timeout=60) as resp:
+    try:
+        resp = requests.get(url, headers=headers, stream=True, timeout=60)
+    except requests.RequestException as e:
+        raise FetchError(f"The file couldn't be read ({e}).")
+    with resp:
         if resp.status_code not in (200, 206):
-            raise ValueError(f"The file couldn't be read ({resp.status_code}).")
+            raise FetchError(f"The file couldn't be read ({resp.status_code}).")
         return resp.raw.read((limit or MAX_BYTES) + 1, decode_content=True)
 
 
-def read(source_url: str, file_size: Optional[int]) -> dict:
-    """Reads the start of the file, then (for photos that keep EXIF further in) the whole of it."""
+def read(source_url: str, file_size: Optional[int], full_limit: int = MAX_BYTES) -> dict:
+    """Reads the start of the file, then (for photos that keep EXIF further in) the whole of it,
+    when it's no larger than [full_limit]."""
     first_error = None
     try:
         return extract(_fetch(source_url, HEAD_BYTES))
+    except FetchError:
+        raise
     except Exception as e:  # cut off too early, or the format needs the whole file (HEIC often does)
         first_error = e
-    if file_size and file_size > MAX_BYTES:
+    if file_size and file_size > full_limit:
         raise ValueError(f"This photo is too large to read its details ({first_error}).")
     return extract(_fetch(source_url, None))
