@@ -706,6 +706,9 @@ class TeleStoreApi(
     /** Your albums (A to Z) and the phone folders photos were backed up from. */
     suspend fun photoAlbums(): PhotoAlbums = get(url("photos/albums"))
 
+    /** The library's photos with a place, newest first, and how many places are still being read (see PhotoPlaces.kt). */
+    suspend fun photoPlaces(): PhotoPlacesReply = get(url("photos/places"))
+
     suspend fun createAlbum(name: String, items: List<FileItem> = emptyList()): NewAlbum = post(url("photos/albums"), buildJsonObject {
         put("name", name.trim())
         if (items.isNotEmpty()) put("file_ids", fileIds(items))

@@ -19,6 +19,8 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VERSION_NAME") ?: "0.1.0"
+        // Telegram's library is built for 64-bit ARM only, so the map's is packed for it alone
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     // Three apps from the same code: TeleStore (files), TeleStore - Photos and TeleStore - Music.
@@ -123,6 +125,7 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.coil.compose)
     implementation(libs.zxing.core)
+    implementation(libs.maplibre.android)
     implementation(libs.coil.network.okhttp)
     implementation(libs.coil.video)
     implementation(libs.telephoto.coil)

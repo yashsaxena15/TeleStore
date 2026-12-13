@@ -836,6 +836,19 @@ fun MainScreen(
                                 onOpenAlbums = { navController.navigate("photos_album_list") },
                                 onOpenDevice = { navController.navigate("photos_device") },
                                 onOpenLocked = { navController.navigate("photos_locked") },
+                                onOpenPlaces = { navController.navigate("photos_places") },
+                            )
+                        }
+                    }
+                    composable("photos_places") {
+                        PhotosTheme {
+                            com.backendforge.telestore.ui.photos.places.PlacesScreen(
+                                container,
+                                onBack = { navController.popBackStack() },
+                                onOpenPhotos = { items, index ->
+                                    container.playback.openPhotoSources(items.map { com.backendforge.telestore.data.PhotoSource(it) }, index)
+                                    navController.navigate(ROUTE_PHOTOS)
+                                },
                             )
                         }
                     }
