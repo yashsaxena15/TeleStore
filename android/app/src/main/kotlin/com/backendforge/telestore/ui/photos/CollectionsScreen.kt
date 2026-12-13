@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StarOutline
@@ -56,12 +57,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.backendforge.telestore.core.BusySpot
 import com.backendforge.telestore.core.FileItem
+import com.backendforge.telestore.core.PhotoPlaces
 import com.backendforge.telestore.core.PhotoLibrary
 import com.backendforge.telestore.core.PhotoCollection
 import com.backendforge.telestore.core.TeleStoreApi
 import com.backendforge.telestore.data.AppContainer
 import com.backendforge.telestore.ui.components.FileThumbnail
+import com.backendforge.telestore.ui.photos.places.StillMap
 import kotlinx.coroutines.CancellationException
 
 /** An album or a phone folder, with its newest photo; [ref] opens it (PhotoLibrary.albumRef / phoneFolderRef). */
@@ -91,6 +95,7 @@ fun CollectionsScreen(
     onOpenAlbums: () -> Unit,
     onOpenDevice: () -> Unit,
     onOpenLocked: () -> Unit,
+    onOpenPlaces: () -> Unit,
 ) {
     val settings by container.backup.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -99,6 +104,18 @@ fun CollectionsScreen(
     var phone by remember { mutableStateOf<List<PhoneFolder>>(emptyList()) }
     LaunchedEffect(Unit) { albums = loadAlbums(api).orEmpty() }
     LaunchedEffect(Unit) { phone = loadPhoneFolders(context) }
+    // Places: the busiest spot and its newest photo, for the card's small map
+    var places by remember { mutableStateOf<Pair<BusySpot?, Int>?>(null) }
+    LaunchedEffect(Unit) {
+        places = try {
+            val all = PhotoPlaces.placed(api.photoPlaces())
+            PhotoPlaces.busiest(all) to all.size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null to 0
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -131,6 +148,12 @@ fun CollectionsScreen(
                 }
             }
             item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    PlacesCard(places?.first, api, Modifier.weight(1f), loading = places == null, onClick = onOpenPlaces)
+                    Box(Modifier.weight(1f))
+                }
+            }
+            item {
                 Column(Modifier.padding(top = 8.dp)) {
                     ListRow(Icons.Outlined.PlayCircleOutline, "Videos") { onOpenCollection(PhotoCollection.VIDEOS, settings.destination, "Videos") }
                     HorizontalDivider()
@@ -142,6 +165,25 @@ fun CollectionsScreen(
                 }
             }
         }
+    }
+}
+
+/** Places: a small dark map at the busiest spot with its newest photo in a bubble (a pin until there are places). */
+@Composable
+private fun PlacesCard(spot: BusySpot?, api: TeleStoreApi, modifier: Modifier, loading: Boolean, onClick: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick)) {
+        val shape = RoundedCornerShape(24.dp)
+        if (spot != null) {
+            StillMap(spot.lat, spot.lon, zoom = 10.0, modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(shape), bubble = 56.dp) {
+                FileThumbnail(item = spot.newest.item, api = api, modifier = Modifier.fillMaxSize(), shapeRadius = 0.dp, iconSize = 20.dp)
+            }
+        } else {
+            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
+                if (loading) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Outlined.Place, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
+            }
+        }
+        Text("Places", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 10.dp, start = 4.dp, bottom = 4.dp))
     }
 }
 

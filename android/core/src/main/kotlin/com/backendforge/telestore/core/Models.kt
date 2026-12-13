@@ -58,6 +58,9 @@ data class FileItem(
     val caption: String? = null,
     /** Where the owner says a photo was taken ("Gandhinagar, Gujarat"). */
     val place: String? = null,
+    /** Where it was taken, as a position: the owner's, or (on the Places map) the photo's own. */
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     /** A video's length in seconds, when the server knows it. */
     val duration: Double? = null,
     /** Shared with other accounts or by a link (the "Shared" marker in the owner's lists). */
