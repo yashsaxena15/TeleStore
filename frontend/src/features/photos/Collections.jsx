@@ -1,12 +1,17 @@
 // Collections, as in Google Photos (and the app): Favourites and Trash as two big buttons, an
 // Albums card (its four first albums' covers) that opens all the albums, then a list: Videos,
 // Recently added, Archive and Locked. (The app also has "On this device"; a browser can't see the phone.)
+// Next to Albums, Places: a small map at the busiest spot, with its newest photo; it opens the map.
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Archive, ArrowLeft, ChevronRight, History, Images, Loader2, Lock, PlayCircle, Star, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, ChevronRight, History, Images, Loader2, Lock, MapPin, PlayCircle, Star, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { apiFileToFileItem } from "@/features/explorer/fileTypes";
 import { Thumbnail } from "@/features/explorer/Thumbnail";
 import { itemCount } from "./timeline";
+import { usePlaces } from "./places/mapKit";
+import { busiest } from "./places/placesMath";
+import { MiniMap } from "./places/MiniMap";
 
 export const ALBUMS_KEY = ["photos", "albums"];
 
@@ -54,6 +59,20 @@ const ListRow = ({ icon: Icon, label, onClick }) => (<li className="border-b bor
     </button>
   </li>);
 
+/** The Places card: the busiest spot on a small map, its newest photo in the bubble. */
+const PlacesCard = ({ onOpen }) => {
+    const places = usePlaces();
+    const spot = useMemo(() => busiest(places.data?.items || []), [places.data]);
+    return (<button type="button" onClick={onOpen} className="text-left group" aria-label="Places">
+      {spot ? <MiniMap lat={spot.lat} lon={spot.lon} item={spot.item} zoom={10} bubble={56} className="aspect-square rounded-2xl"/>
+          : (<span className="aspect-square rounded-2xl bg-muted grid place-items-center">
+              {places.isLoading ? <Loader2 className="w-5 h-5 animate-spin text-muted-foreground"/> : <MapPin className="w-9 h-9 text-primary"/>}
+            </span>)}
+      <span className="block mt-1.5 px-0.5 group-hover:underline">Places</span>
+      <span className="block px-0.5 text-sm text-muted-foreground">{places.data ? itemCount(places.data.items.length) : "\u00a0"}</span>
+    </button>);
+};
+
 export const Collections = ({ onBack, onOpen }) => {
     const albums = useAlbums();
     const all = [...(albums.data?.albums || []), ...(albums.data?.folders || [])];
@@ -76,6 +95,7 @@ export const Collections = ({ onBack, onOpen }) => {
             <span className="block mt-1.5 px-0.5 group-hover:underline">Albums</span>
             <span className="block px-0.5 text-sm text-muted-foreground">{albums.data ? `${all.length} album${all.length === 1 ? "" : "s"}` : " "}</span>
           </button>
+          <PlacesCard onOpen={() => onOpen({ kind: "places" })}/>
         </div>
         <ul className="mt-6">
           <ListRow icon={PlayCircle} label="Videos" onClick={() => onOpen({ kind: "videos" })}/>

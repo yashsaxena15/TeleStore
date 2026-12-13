@@ -33,6 +33,8 @@ import { PhotosViewer, AddToDialog } from "./PhotosViewer";
 import { PhotoEditor } from "./PhotoEditor";
 import { ALBUMS_KEY, AlbumCover, AlbumsPage, Collections, useAlbums } from "./Collections";
 import { LOCKED_STATUS_KEY, LockedPinPanel, useMoveToLocked } from "./LockedFolder";
+import { PlacesPage } from "./places/PlacesPage";
+import { PLACES_KEY } from "./places/mapKit";
 
 const PAGE_SIZE = 200;
 const LONG_PRESS_MS = 450;
@@ -243,7 +245,7 @@ const LISTS = {
     locked: { path: "photos/locked" },
 };
 /** Pages with no photo grid of their own. */
-const MENUS = new Set(["collections", "albums"]);
+const MENUS = new Set(["collections", "albums", "places"]);
 const EMPTY = { archive: "Nothing in the Archive", trash: "Nothing in Trash", starred: "No favourites yet", videos: "No videos yet", recent: "Nothing added yet", locked: "Nothing in your Locked folder" };
 /** Photos' Trash keeps things this many days, then they leave Photos (their files stay in Files). */
 export const PHOTOS_TRASH_DAYS = 30;
@@ -533,6 +535,15 @@ export const PhotosPage = () => {
         return (<div className="gphotos flex-1 flex flex-col min-h-0 overflow-hidden bg-background text-foreground">
           {show.kind === "albums" ? <AlbumsPage onBack={() => changeShow({ kind: "collections" })} onOpen={changeShow}/>
               : <Collections onBack={() => changeShow({ kind: "all" })} onOpen={changeShow}/>}
+        </div>);
+    }
+    if (show.kind === "places") {
+        return (<div className="gphotos flex-1 flex flex-col min-h-0 overflow-hidden bg-background text-foreground">
+          <PlacesPage onBack={() => changeShow({ kind: "collections" })} onOpenPhoto={(list, index) => setViewer({ items: list, index })}/>
+          {viewer && (<PhotosViewer items={viewer.items} index={viewer.index}
+              onClose={() => { setViewer(null); queryClient.invalidateQueries({ queryKey: PLACES_KEY }); }}
+              onEdit={(item) => setEditing(item)}/>)}
+          {editing && <PhotoEditor item={editing} onClose={(saved) => { setEditing(null); if (saved) queryClient.invalidateQueries({ queryKey: PLACES_KEY }); }}/>}
         </div>);
     }
     if (inLocked && !unlocked) {

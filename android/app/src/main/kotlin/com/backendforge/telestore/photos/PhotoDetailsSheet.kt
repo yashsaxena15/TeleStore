@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -57,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.exifinterface.media.ExifInterface
+import coil3.compose.AsyncImage
 import com.backendforge.telestore.backup.PhoneMedia
 import com.backendforge.telestore.core.ApiException
 import com.backendforge.telestore.core.Bytes
@@ -75,6 +78,8 @@ import com.backendforge.telestore.core.PhotoDetails
 import com.backendforge.telestore.core.PhotoInfo
 import com.backendforge.telestore.core.TeleStoreApi
 import com.backendforge.telestore.data.PhotoSource
+import com.backendforge.telestore.ui.components.FileThumbnail
+import com.backendforge.telestore.ui.photos.places.StillMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -172,6 +177,21 @@ fun PhotoDetailsSheet(source: PhotoSource, api: TeleStoreApi, onDismiss: () -> U
                         onOpen = { lat, lon -> openInMaps(context, lat, lon) },
                         onAdd = { pickLocation = true },
                     )
+                    // Where it was taken, on a small map with the photo at its place (a tap opens Maps)
+                    val lat = shown.latitude
+                    val lon = shown.longitude
+                    if (shown.hasLocation && lat != null && lon != null) {
+                        StillMap(
+                            lat, lon, zoom = 14.0, bubble = 60.dp,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp).fillMaxWidth().height(220.dp)
+                                .clip(RoundedCornerShape(28.dp)).clickable { openInMaps(context, lat, lon) },
+                        ) {
+                            when {
+                                source.localUri != null -> AsyncImage(model = source.localUri, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                source.item != null -> FileThumbnail(item = source.item, api = api, modifier = Modifier.fillMaxSize(), shapeRadius = 0.dp, iconSize = 20.dp)
+                            }
+                        }
+                    }
                 }
             }
         }

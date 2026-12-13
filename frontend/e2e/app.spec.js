@@ -946,6 +946,24 @@ test.describe("photos", () => {
         });
     }
 
+    test("Places: a card in Collections opens the map, with the photos in view in the sheet", async ({ page }) => {
+        await page.goto("/photos");
+        await page.getByRole("button", { name: "Collections" }).click();
+        const photos = page.locator(".gphotos");
+        await expect(photos.getByRole("button", { name: "Places", exact: true })).toBeVisible();
+        await expect(photos.getByText("2 items")).toBeVisible();
+        await photos.getByRole("button", { name: "Places", exact: true }).click();
+        const sheet = page.getByRole("region", { name: "Photos in this area" });
+        await expect(sheet.getByText("2 photos")).toBeVisible();
+        await expect(page.getByRole("button", { name: "Show my location" })).toBeVisible();
+        await page.getByRole("button", { name: "Map options" }).click();
+        await expect(page.getByRole("menuitem", { name: "Satellite" })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "Map" })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await page.getByRole("button", { name: "Back to Collections" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "Collections" })).toBeVisible();
+    });
+
     test("Collections is laid out like Google Photos: Favourites, Trash, Albums, then the list", async ({ page }) => {
         await page.goto("/photos");
         await page.getByRole("button", { name: "Collections" }).click();
@@ -955,7 +973,7 @@ test.describe("photos", () => {
             await expect(photos.getByRole("button", { name, exact: true })).toBeVisible();
         }
         // Not on the website: things only the phone has, or that Photos here doesn't make
-        for (const name of ["Screenshots", "People", "Places", "On this device"]) await expect(photos.getByRole("button", { name })).toHaveCount(0);
+        for (const name of ["Screenshots", "People", "On this device"]) await expect(photos.getByRole("button", { name })).toHaveCount(0);
         // Favourites and Trash side by side, above the Albums card
         const fav = await photos.getByRole("button", { name: "Favourites" }).boundingBox();
         const trash = await photos.getByRole("button", { name: "Trash", exact: true }).boundingBox();
