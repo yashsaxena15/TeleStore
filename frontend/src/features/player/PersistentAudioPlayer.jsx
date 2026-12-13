@@ -214,8 +214,8 @@ export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onT
                     album: activeTrack.fileItem?.file_path?.replace(/^\//, "") || "Music Playlist",
                     artwork: [
                         {
-                            src: "/logo.png",
-                            sizes: "1024x1024",
+                            src: "/music-logo-512.png",
+                            sizes: "512x512",
                             type: "image/png",
                         },
                     ],

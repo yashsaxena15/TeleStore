@@ -590,6 +590,12 @@ export const FileExplorer = () => {
     }, [showFiles]);
     // The page comes from the address alone (see useExplorerHistory); Profile and Users are Settings tabs
     const activeView = view;
+    // The browser tab shows Photos' and Music's own logos in those pages
+    useEffect(() => {
+        const link = document.querySelector('link[rel="icon"]');
+        if (!link) return;
+        link.href = view === "photos" ? "/photos-logo.svg" : view === "playlists" ? "/music-logo.svg" : "/logo-symbol.svg";
+    }, [view]);
     const handleNavigateView = (target, filter) => {
         if (target === 'profile' || target === 'settings' || target === 'users') {
             // For settings the second argument is the tab to open

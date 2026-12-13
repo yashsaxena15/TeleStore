@@ -576,7 +576,7 @@ export const PhotosPage = () => {
                     <DropdownMenuItem onSelect={() => setConfirmDeleteAlbum(true)} className="gap-3 py-2.5 text-destructive"><Trash2 className="w-5 h-5"/>Delete album</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>)}
-            </>) : (<h1 className="flex items-center gap-2.5 text-xl pl-2"><Images className="w-6 h-6 text-primary"/>Photos</h1>)}
+            </>) : (<h1 className="flex items-center gap-2.5 text-xl pl-2"><img src="/photos-logo.svg" alt="" className="w-8 h-8 rounded-lg shadow-sm"/>Photos</h1>)}
           <span className="flex-1"/>
           <button type="button" onClick={() => changeShow({ kind: "collections" })} className="w-11 h-11 grid place-items-center rounded-full hover:bg-muted" aria-label="Collections" title="Collections"><Library className="w-6 h-6"/></button>
           <DropdownMenu>
