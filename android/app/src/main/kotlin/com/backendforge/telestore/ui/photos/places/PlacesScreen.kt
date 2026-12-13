@@ -414,7 +414,7 @@ fun PlacesScreen(container: AppContainer, onBack: () -> Unit, onOpenPhotos: (Lis
 
         // Back and ⋮
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            MapButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
+            MapButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onBack)
             Box {
                 MapButton(Icons.Filled.MoreVert, "Map options") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
