@@ -321,3 +321,24 @@ def test_a_busy_server_is_waited_for_however_many_times_it_says_so(monkeypatch):
     monkeypatch.setattr(ti.Api, "BUSY_FOR", -1)
     with pytest.raises(ti.ApiError):
         api.call("PUT", "/files/upload/chunk/u/0")
+
+
+def test_a_read_that_breaks_in_the_middle_of_a_video_reads_it_again(tmp_path, monkeypatch):
+    files = {"Photos from 2024/big.mp4": os.urandom(5000), "Photos from 2024/small.jpg": b"s" * 50}
+    zips = tmp_path / "zips"
+    make_takeout(zips, files, split=1)
+    real = ti.LocalSource.stream
+    breaks = [True]
+
+    def flaky(self, name, start, end):
+        if breaks and end - start > 4000:  # the first long read stops early
+            breaks.pop()
+            return real(self, name, start, start + 1500)
+        return real(self, name, start, end)
+
+    monkeypatch.setattr(ti.LocalSource, "stream", flaky)
+    monkeypatch.setattr(ti.time, "sleep", lambda s: None)
+    server, _, counts, _ = run(tmp_path, files)
+    assert sorted(f["name"] for f in server.files.values()) == ["big.mp4", "small.jpg"]
+    assert [f["data"] for f in server.files.values() if f["name"] == "big.mp4"] == [files["Photos from 2024/big.mp4"]]
+    assert counts == {"done": 2}

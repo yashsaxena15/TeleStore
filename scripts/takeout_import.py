@@ -879,6 +879,8 @@ class Importer:
         except BaseException:
             if upload_id:
                 self.api.abort(upload_id)
+            # Not sent whole (the zip's read broke, or a stop): to be read again from its start
+            self.state.mark(row["key"], "pending")
             self.slots.release()
             raise
         self.finishers.submit(self._saved, row, upload_id, sent)
