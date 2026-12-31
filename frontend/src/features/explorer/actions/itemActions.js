@@ -1,64 +1,13 @@
-// What happens when the user acts on items in Files: drop on the sidebar, new folder, move,
+// What happens when the user acts on items in Files: new folder,
 // download (folders in parts), rename, delete, star, restore and emptying the trash.
 // FileExplorer passes in where the user is and the state setters; rebuilt on each render.
 import { toast } from "sonner";
 import { api, fetchWithTimeout, getApiBaseUrl } from "@/lib/api";
 import logger from "@/lib/logger";
 import { downloadManager } from "@/features/transfers/downloadManager";
-import { TRASH_MOVE_MESSAGE } from "./batchActions";
 import { isProtectedError, isProtectedItem, keptMessage, protectedReason } from "@/features/protection/protection";
 
-export function createItemActions({ cloudAccountId, cloudFolderId, currentApiPath, currentFolder, currentPath, deleteDialog, isCloudMode, isEffectiveTrashMode, isInboxMode, isTrashMode, moveItem, refetch, renamingItem, setDeleteDialog, setEmptyTrashDialogOpen, setFolderDownloadInfo, setIsEmptyingTrash, setNewFolderDialogOpen, setRenamingItem }) {
-const handleSidebarDrop = async (item, targetFolderName) => {
-    if (isEffectiveTrashMode || item.trashed) {
-        toast.error(TRASH_MOVE_MESSAGE);
-        return;
-    }
-    try {
-        // Construct the source path correctly
-        let sourcePath = "/";
-        if (isInboxMode) {
-            sourcePath = "/Telegram Inbox";
-        }
-        else if (currentPath.length > 1) {
-            // For all folder types, we construct the path consistently
-            sourcePath = `/${currentPath.join('/')}`;
-        }
-        // Construct the target path
-        let targetPath = "/Home";
-        if (targetFolderName === "Telegram Inbox") {
-            targetPath = "/Telegram Inbox";
-        }
-        else if (targetFolderName !== "Home") {
-            // Since folders are now in the database, we can construct the path directly
-            targetPath = `/Home/${targetFolderName}`;
-        }
-        const baseUrl = getApiBaseUrl();
-        // For the default case, we need to append /api to the base URL
-        const apiUrl = baseUrl ? `${baseUrl}` : '';
-        const response = await fetchWithTimeout(`${apiUrl}/files/move`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            credentials: "include", // Add this to include cookies for authentication
-            body: JSON.stringify({
-                file_id: item.id, // Use file_id instead of file_path
-                target_path: targetPath,
-            }),
-        }, 3000); // 3 second timeout
-        if (!response.ok) {
-            const errorData = await response.json();
-            throw new Error(errorData.detail || "Failed to move file");
-        }
-        toast.success(`Moved "${item.name}" to ${targetFolderName}`);
-        // Refresh current location after drag and drop
-        refetch();
-    }
-    catch (error) {
-        toast.error(error.message || "Failed to move file");
-    }
-};
+export function createItemActions({ cloudAccountId, cloudFolderId, currentApiPath, currentFolder, currentPath, deleteDialog, isCloudMode, isEffectiveTrashMode, isInboxMode, isTrashMode, refetch, renamingItem, setDeleteDialog, setEmptyTrashDialogOpen, setFolderDownloadInfo, setIsEmptyingTrash, setNewFolderDialogOpen, setRenamingItem }) {
 const handleNewFolder = async (folderName) => {
     try {
         if (isInboxMode || currentFolder === "Telegram Inbox" || currentApiPath === "/inbox") {
@@ -125,70 +74,6 @@ const handleDelete = (item, index) => {
 };
 const handleRename = (item, index) => {
     setRenamingItem({ item, index });
-};
-const handleMove = async (item, targetFolder) => {
-    try {
-        if (isEffectiveTrashMode || item.trashed || targetFolder.trashed) {
-            toast.error(TRASH_MOVE_MESSAGE);
-            return;
-        }
-        if (isCloudMode && cloudAccountId) {
-            if (targetFolder.is_virtual || ["trash", "starred", "shared_with_me"].includes(targetFolder.id)) {
-                toast.error("Cannot move items into virtual folders.");
-                return;
-            }
-            const fileId = item.cloud_file_id || item.id;
-            const targetId = targetFolder.cloud_file_id || targetFolder.id;
-            if (!fileId || !targetId) {
-                toast.error("Invalid cloud items for move operation.");
-                return;
-            }
-            const toastId = toast.loading(`Moving "${item.name}" into "${targetFolder.name}"...`);
-            try {
-                await api.transferCloudInternal(cloudAccountId, [fileId], targetId, "cut");
-                toast.dismiss(toastId);
-                toast.success(`Moved "${item.name}" to "${targetFolder.name}"`);
-                refetch();
-            }
-            catch (err) {
-                toast.dismiss(toastId);
-                toast.error(err.message || "Failed to move item in Google Drive");
-            }
-            return;
-        }
-        // Determine source path from item or current path
-        let sourcePath = item.file_path || (currentPath.length > 1 ? `/${currentPath.join('/')}` : "/Home");
-        // Construct the target path dynamically based on targetFolder's actual location
-        let targetPath = "/Home";
-        if (targetFolder.name === "Home") {
-            targetPath = "/Home";
-        }
-        else if (targetFolder.file_path) {
-            // Use the folder's actual parent path in the file tree
-            const parent = targetFolder.file_path.replace(/\/+$/, '');
-            targetPath = parent && parent !== "/" ? `${parent}/${targetFolder.name}` : `/${targetFolder.name}`;
-        }
-        else {
-            // Fallback using currentApiPath
-            const current = currentApiPath || (currentPath.length > 1 ? `/${currentPath.join('/')}` : "/Home");
-            targetPath = `${current.replace(/\/+$/, '')}/${targetFolder.name}`;
-        }
-        // Ensure paths are properly formatted
-        sourcePath = sourcePath.replace(/\/+/g, '/'); // Remove duplicate slashes
-        targetPath = targetPath.replace(/\/+/g, '/'); // Remove duplicate slashes
-        // Ensure targetPath doesn't end with a slash unless it's root
-        if (targetPath !== "/" && targetPath.endsWith("/")) {
-            targetPath = targetPath.slice(0, -1);
-        }
-        await moveItem(item, targetPath, sourcePath);
-        toast.success(`Moved "${item.name}" to ${targetFolder.name}`);
-        // Refresh current location after move
-        refetch();
-    }
-    catch (error) {
-        logger.error("Error moving file", { error, item, targetFolder });
-        toast.error(error.message || "Failed to move file");
-    }
 };
 const handleDownloadFolderPart = (part) => {
     const baseUrl = getApiBaseUrl();
@@ -413,5 +298,5 @@ const handleEmptyTrash = async () => {
         setIsEmptyingTrash(false);
     }
 };
-    return { handleSidebarDrop, handleNewFolder, handleDelete, handleRename, handleMove, handleDownloadFolderPart, handleDownloadAllFolderParts, handleDownload, confirmRename, confirmDelete, handleToggleStar, handleRestoreItem, handleEmptyTrash };
+    return { handleNewFolder, handleDelete, handleRename, handleDownloadFolderPart, handleDownloadAllFolderParts, handleDownload, confirmRename, confirmDelete, handleToggleStar, handleRestoreItem, handleEmptyTrash };
 }

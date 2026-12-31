@@ -258,8 +258,12 @@ test.describe("trash, starter folders and new transfers", () => {
         const files = page.getByRole("table", { name: "Files in Other Tools" }).getByRole("row");
         await expect(files.first()).toContainText("file-041.bin");
         await expect(files.nth(1)).toContainText("file-042.bin");
-        await page.getByRole("button", { name: "Load more" }).click();
-        await expect(page.getByText("100 of 120 files")).toBeVisible();
+        // The next pages load by themselves near the end of the list, so "Load more" may be gone before a click
+        await expect(async () => {
+            await files.last().scrollIntoViewIfNeeded({ timeout: 1000 });
+            await expect(page.getByText("120 of 120 files")).toBeVisible({ timeout: 1000 });
+        }).toPass({ timeout: 15000 });
+        await expect(files).toHaveCount(120);
 
         await page.getByRole("textbox", { name: "Search files" }).fill("file-007");
         await expect(page.getByText("1 of 1 files")).toBeVisible();

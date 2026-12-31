@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef, lazy, Suspense } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import { useFiles } from "@/features/explorer/hooks/useFiles";
 import { useFileOperations } from "@/features/explorer/hooks/useFileOperations";
 import { toast } from "sonner";
@@ -24,8 +24,15 @@ import { getSection } from "./lib/explorerItems";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { settingsUrl } from "@/features/settings/settingsTabs";
 import { useFeatures } from "@/features/settings/useFeatures";
-import { pathFromUrl, segmentsFromFilePath, viewFromPathname } from "./lib/explorerRoutes";
+import { explorerUrl, pathFromUrl, segmentsFromFilePath, viewFromPathname } from "./lib/explorerRoutes";
 import { countByType, filterAndSortItems, mapCloudItems } from "./lib/itemFilters";
+import { describePlace, sectionOfPath, whyNotHere } from "./lib/explorerPlace";
+import { getDrag, isItemDrag } from "./lib/dragStore";
+import { createDropActions, placeOfFolder } from "./actions/dropActions";
+import { createUploadActions } from "./actions/uploadActions";
+import { TabBar } from "@/features/tabs/TabBar";
+import { forgetTabs, useTabs } from "@/features/tabs/useTabs";
+import { filesOf, HOME, MAX_TABS, placeOf, viewOf } from "@/features/tabs/tabsModel";
 import { createClipboardActions } from "./actions/clipboardActions";
 import { createBatchActions } from "./actions/batchActions";
 import { useVaultSession } from "./hooks/useVaultSession";
@@ -65,16 +72,15 @@ const ShareDialog = lazy(() => import("@/features/sharing/ShareDialog").then((m)
 const StorageAnalyticsContent = lazy(() => import("@/features/storage/StorageAnalyticsContent").then((m) => ({ default: m.StorageAnalyticsContent })));
 const PanelLoading = () => (<div className="flex flex-1 items-center justify-center p-10 text-sm text-muted-foreground">Loading…</div>);
 export const FileExplorer = () => {
-    const location = useLocation();
     const navigate = useNavigate(); // Add navigate hook
-    // Initialize currentPath from URL or localStorage or default to ["Home"]
+    const tabs = useTabs();
     const [currentPath, setCurrentPath] = useState(() => {
-        // A folder address wins (a saved history entry first); page addresses like /settings are not folders
-        if (location.state?.explorer?.path)
-            return location.state.explorer.path;
-        if (location.pathname !== "/" && viewFromPathname(location.pathname) === "files")
-            return pathFromUrl(location.pathname);
-        // Fallback to localStorage or default
+        // The open tab's folder; a page like Settings, or the plain address, falls back to the last folder
+        const { pathname, state } = tabs.location;
+        if (state.explorer)
+            return state.explorer.path;
+        if (pathname !== "/" && viewFromPathname(pathname) === "files")
+            return pathFromUrl(pathname);
         const savedPath = localStorage.getItem('fileExplorerPath');
         if (savedPath) {
             try {
@@ -89,6 +95,7 @@ export const FileExplorer = () => {
         }
         return ["Home"];
     });
+    const queryClient = useQueryClient();
     const isMobile = useIsMobile();
     // Details pane: remembered on desktop; on phones it is a sheet opened per item
     const [detailsPinned, setDetailsPinned] = useState(() => {
@@ -138,14 +145,18 @@ export const FileExplorer = () => {
     const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
     const [viewMode, setViewMode] = useState("grid");
-    const [selectedFilter, setSelectedFilter] = useState("all");
+    const [selectedFilter, setSelectedFilter] = useState(tabs.location.state.explorer?.filter || "all");
     const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
     const [deleteDialog, setDeleteDialog] = useState(null);
     const [renamingItem, setRenamingItem] = useState(null);
     const [folderDownloadInfo, setFolderDownloadInfo] = useState(null);
     const [showWebDAVDialog, setShowWebDAVDialog] = useState(false);
     const [logoutOpen, setLogoutOpen] = useState(false);
-    const logOut = () => Promise.resolve(authService.logout()).catch(() => { }).finally(() => navigate("/login"));
+    const logOut = () => Promise.resolve(authService.logout()).catch(() => { }).finally(() => {
+        navigate("/login");
+        // After this page is gone, so it can't save them again
+        setTimeout(forgetTabs);
+    });
     // With a Telegram sign-in saved in this browser, "Log out" first asks whether to keep it
     const askLogOut = async () => {
         if (!hasSavedLogins()) return logOut();
@@ -191,45 +202,14 @@ export const FileExplorer = () => {
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh once on mount
     }, []);
-    // Current folder name (last part of currentPath)
-    const currentFolder = currentPath[currentPath.length - 1] || "Home";
-    // Cloud Storage Mode
-    const isCloudMode = selectedFilter.startsWith("cloud:");
-    const cloudParts = isCloudMode ? selectedFilter.split(":") : [];
-    const cloudAccountId = cloudParts[1] || "";
-    const cloudFolderId = cloudParts[2] || "root";
-    const [cloudBreadcrumbs, setCloudBreadcrumbs] = useState([
+    // Where we are: a normal folder, Trash, the vault, a Drive folder…
+    const place = describePlace({ path: currentPath, filter: selectedFilter });
+    const { folder: currentFolder, apiPath: currentApiPath, isCloud: isCloudMode, accountId: cloudAccountId, folderId: cloudFolderId, isTrash: isTrashMode, isAnyTrash: isEffectiveTrashMode, isInbox: isInboxMode, isVault: isVaultMode } = place;
+    const [cloudBreadcrumbs, setCloudBreadcrumbs] = useState(tabs.location.state.explorer?.crumbs || [
         { id: "root", name: "Google Drive" }
     ]);
-    const { view, showFiles } = useExplorerHistory({ currentPath, selectedFilter, cloudBreadcrumbs, setCurrentPath, setSelectedFilter, setCloudBreadcrumbs });
-    const isTrashMode = selectedFilter === "trash" || currentFolder === "Trash";
-    const isEffectiveTrashMode = isTrashMode || (isCloudMode && cloudFolderId === "trash");
-    const isStarredMode = selectedFilter === "starred" || currentFolder === "Starred";
-    const isInboxMode = selectedFilter === "inbox" || currentFolder === "Telegram Inbox";
-    const isVaultMode = selectedFilter === "vault" || currentFolder === "Private Vault" || currentPath[0] === "Private Vault" || currentPath[0] === "Vault";
+    const { view, showFiles } = useExplorerHistory({ location: tabs.location, onNavigated: tabs.sync, currentPath, selectedFilter, cloudBreadcrumbs, setCurrentPath, setSelectedFilter, setCloudBreadcrumbs });
     const { isVaultUnlocked, setIsVaultUnlocked, autoLockMinutes: vaultAutoLockMinutes } = useVaultSession({ isVaultMode, onAutoLocked: () => handleFilterChangeRef.current?.("all") });
-    // Helper to ensure clean API path even if a virtual segment exists in currentPath
-    const getCleanPath = (segments) => {
-        // If segments contain "Starred" but we are not at root Starred view, strip "Starred"
-        const cleaned = segments.filter((seg, idx) => !(seg === "Starred" && idx === 1 && segments.length > 2));
-        if (cleaned.length === 1 && cleaned[0] === "Home")
-            return "/Home";
-        return `/${cleaned.join('/')}`;
-    };
-    // Convert currentPath to API path format
-    const currentApiPath = isTrashMode
-        ? "/trash"
-        : isStarredMode && currentFolder === "Starred"
-            ? "/starred"
-            : isInboxMode && currentFolder === "Telegram Inbox"
-                ? "/inbox"
-                : isVaultMode
-                    ? (currentPath.length > 1 ? `/Vault/${currentPath.slice(1).join('/')}` : "/Vault")
-                    : isCloudMode
-                        ? `/cloud/${cloudAccountId}`
-                        : currentPath.length === 1 && currentPath[0] === "Home"
-                            ? "/Home"
-                            : getCleanPath(currentPath);
     // Sort state
     const [sortField, setSortField] = useState("name");
     const [sortOrder, setSortOrder] = useState("asc");
@@ -241,12 +221,16 @@ export const FileExplorer = () => {
     const [typeFilter, setTypeFilter] = useState("all");
     const [sizeFilter, setSizeFilter] = useState("all");
     const [dateFilter, setDateFilter] = useState("all");
-    // Reset page to 1 when navigating folders or changing search/filters
+    // Reset page to 1 when navigating folders or changing search/filters; a tab shown again keeps its page
+    const listKey = JSON.stringify([currentApiPath, searchQuery, typeFilter, sizeFilter, dateFilter]);
+    const shownAgain = useRef(null);
     useEffect(() => {
-        setPage(1);
-    }, [currentApiPath, searchQuery, typeFilter, sizeFilter, dateFilter]);
+        if (shownAgain.current !== listKey)
+            setPage(1);
+        shownAgain.current = null;
+    }, [listKey]);
     const isAllPages = pageSize === -1;
-    const { files, pagination, isLoading: isFilesLoading, isFetching: isFilesFetching, isError, error, refetch: refetchFiles } = useFiles(isCloudMode ? undefined : currentApiPath, isAllPages ? undefined : page, isAllPages ? undefined : pageSize, sortField, sortOrder);
+    const { files, pagination, isLoading: isFilesLoading, isFetching: isFilesFetching, isPlaceholder, refetch: refetchFiles } = useFiles(isCloudMode ? undefined : currentApiPath, isAllPages ? undefined : page, isAllPages ? undefined : pageSize, sortField, sortOrder, tabs.active.id);
     const { cloud: canCloud } = useFeatures();
     // Cloud Accounts Query
     const cloudAccountsQuery = useQuery({
@@ -254,6 +238,7 @@ export const FileExplorer = () => {
         queryFn: api.fetchCloudAccounts,
         staleTime: 60000,
     });
+    const accountName = cloudAccountsQuery.data?.accounts?.find((a) => a.id === cloudAccountId)?.account_name;
     // Cloud Files Query
     const cloudQuery = useQuery({
         queryKey: ['cloudFiles', cloudAccountId, cloudFolderId, page, pageSize, sortField, sortOrder, searchQuery],
@@ -267,11 +252,12 @@ export const FileExplorer = () => {
     const refetch = isCloudMode ? () => cloudQuery.refetch() : refetchFiles;
     useEffect(() => {
         if (isCloudMode && cloudFolderId === "root") {
-            const accName = cloudQuery.data?.account_name || "Google Drive";
+            // Known before the folder itself has loaded
+            const accName = cloudQuery.data?.account_name || accountName || "Google Drive";
             setCloudBreadcrumbs([{ id: "root", name: accName }]);
             setCurrentPath([accName]);
         }
-    }, [isCloudMode, cloudAccountId, cloudFolderId, cloudQuery.data?.account_name]);
+    }, [isCloudMode, cloudAccountId, cloudFolderId, cloudQuery.data?.account_name, accountName]);
     const cloudItems = useMemo(() => {
         return isCloudMode ? mapCloudItems(cloudQuery.data, cloudAccountId) : [];
     }, [isCloudMode, cloudQuery.data, cloudAccountId]);
@@ -423,8 +409,10 @@ export const FileExplorer = () => {
     const handleVaultUnlocked = () => {
         setIsVaultUnlocked(true);
         setSelectedFilter("vault");
-        setCurrentPath(["Private Vault"]);
-        refetch();
+        // A tab that was already inside the vault stays in its folder
+        if (!isVaultMode)
+            setCurrentPath(["Private Vault"]);
+        queryClient.invalidateQueries({ queryKey: ["files"] });
     };
     const handleLockVault = async () => {
         try {
@@ -541,34 +529,116 @@ export const FileExplorer = () => {
     };
     handleFilterChangeRef.current = handleFilterChange;
     const batchActions = createBatchActions({ isCloudMode, cloudAccountId, currentApiPath, isTrashMode: isEffectiveTrashMode, refetch, moveItem });
-    const { handleSidebarDrop, handleNewFolder, handleDelete, handleRename, handleMove, handleDownloadFolderPart, handleDownloadAllFolderParts, handleDownload, confirmRename, confirmDelete, handleToggleStar, handleRestoreItem, handleEmptyTrash } = createItemActions({ cloudAccountId, cloudFolderId, currentApiPath, currentFolder, currentPath, deleteDialog, isCloudMode, isEffectiveTrashMode, isInboxMode, isTrashMode, moveItem, refetch, renamingItem, setDeleteDialog, setEmptyTrashDialogOpen, setFolderDownloadInfo, setIsEmptyingTrash, setNewFolderDialogOpen, setRenamingItem });
+    const { handleNewFolder, handleDelete, handleRename, handleDownloadFolderPart, handleDownloadAllFolderParts, handleDownload, confirmRename, confirmDelete, handleToggleStar, handleRestoreItem, handleEmptyTrash } = createItemActions({ cloudAccountId, cloudFolderId, currentApiPath, currentFolder, currentPath, deleteDialog, isCloudMode, isEffectiveTrashMode, isInboxMode, isTrashMode, refetch, renamingItem, setDeleteDialog, setEmptyTrashDialogOpen, setFolderDownloadInfo, setIsEmptyingTrash, setNewFolderDialogOpen, setRenamingItem });
+    // Dropping dragged items on a folder, the open folder, another tab or the sidebar
+    const dropItems = createDropActions({
+        moveItem,
+        onMoved: () => {
+            queryClient.invalidateQueries({ queryKey: ["files"] });
+            queryClient.invalidateQueries({ queryKey: ["cloudFiles"] });
+        },
+    });
+    const handleSidebarDrop = (filter) => {
+        const drag = getDrag();
+        if (drag)
+            dropItems(drag.items, drag.source, describePlace({ path: { all: ["Home"], vault: ["Private Vault"], inbox: ["Home", "Telegram Inbox"], starred: ["Home", "Starred"], trash: ["Home", "Trash"] }[filter] || ["Home"], filter }));
+    };
+
+    // Tabs: what one looks like is kept when another is shown, and put back afterwards
+    const lookRef = useRef(null);
+    const [tabLook, setTabLook] = useState(null);
+    const snapshotTab = () => ({
+        files: { path: currentPath, filter: selectedFilter, crumbs: cloudBreadcrumbs },
+        ui: { searchQuery, viewMode, typeFilter, sizeFilter, dateFilter, sortField, sortOrder, foldersFirst, page, pageSize, listKey, ...(view === "files" ? lookRef.current?.() : {}) },
+    });
+    const showTab = (tab) => {
+        if (!tab)
+            return;
+        const files = filesOf(placeOf(tab)) || tab.files || { path: ["Home"], filter: "all" };
+        const ui = tab.ui || {};
+        shownAgain.current = ui.listKey || null;
+        setCurrentPath(files.path);
+        setSelectedFilter(files.filter || sectionOfPath(files.path));
+        if (files.crumbs)
+            setCloudBreadcrumbs(files.crumbs);
+        setSearchQuery(ui.searchQuery || "");
+        setViewMode(ui.viewMode || viewMode);
+        setTypeFilter(ui.typeFilter || "all");
+        setSizeFilter(ui.sizeFilter || "all");
+        setDateFilter(ui.dateFilter || "all");
+        setSortField(ui.sortField || "name");
+        setSortOrder(ui.sortOrder || "asc");
+        setFoldersFirst(ui.foldersFirst ?? true);
+        setPage(ui.page || 1);
+        setPageSize(ui.pageSize || pageSize);
+        setRenamingItem(null);
+        setDeleteDialog(null);
+        setTabLook({ selected: ui.selected, scrollTop: ui.scrollTop });
+        // Something may have changed in this folder while another tab was open
+        queryClient.invalidateQueries({ queryKey: ["files"], refetchType: "none" });
+        queryClient.invalidateQueries({ queryKey: ["cloudFiles"], refetchType: "none" });
+        if (files.path[0] === "Private Vault" && viewOf(placeOf(tab)) === "files" && !isVaultUnlocked)
+            setShowVaultModal(true);
+    };
+    const selectTab = (id) => id !== tabs.active.id && showTab(tabs.select(id, snapshotTab()));
+    const openTab = () => (tabs.full ? toast.info(`${MAX_TABS} tabs are open. Close one to open another.`) : showTab(tabs.open(HOME, snapshotTab())));
+    const closeTab = (id) => showTab(tabs.close(id));
+    const openFolderInTab = (folder) => {
+        if (tabs.full)
+            return void toast.info(`${MAX_TABS} tabs are open. Close one to open another.`);
+        if (isCloudMode) {
+            const crumbs = [...cloudBreadcrumbs, { id: folder.id, name: folder.name }];
+            return tabs.openBehind({ url: "/", explorer: { path: crumbs.map((c) => c.name), filter: `cloud:${cloudAccountId}:${folder.id}`, crumbs } });
+        }
+        const path = getFolderPathSegments(folder);
+        tabs.openBehind({ url: explorerUrl(path), explorer: { path, filter: path[1] === "Telegram Inbox" ? "inbox" : sectionOfPath(path), crumbs: null } });
+    };
+    const dropOnTab = (e, id) => {
+        const files = filesOf(placeOf(tabs.tabs.find((t) => t.id === id)));
+        if (!files)
+            return void toast.error("That tab isn't a folder. Drop the items on a tab that shows one.");
+        const target = describePlace(files);
+        const drag = getDrag();
+        if (drag && isItemDrag(e))
+            return void dropItems(drag.items, drag.source, target);
+        const reason = whyNotHere(target);
+        if (reason)
+            return void toast.error(reason);
+        const none = () => { };
+        createUploadActions({ cloudAccountId: target.accountId, cloudFolderId: target.folderId, currentApiPath: target.apiPath, currentFolder: target.folder, currentPath: files.path, dragCounter: { current: 0 }, isCloudMode: target.isCloud, onRefresh: () => queryClient.invalidateQueries({ queryKey: ["cloudFiles"] }), setDraggedItem: none, setIsDragActive: none, setShowIndexChatDialog: none, setShowTelegramVerificationDialog: none, setUploadProgressMap: none, setUploadingFiles: none, uploadProgressMap: {} }).handleFileDrop(e);
+    };
+    // Alt+T and Alt+W: browsers keep Ctrl+T and Ctrl+W for their own tabs
+    const tabKeys = useRef(null);
+    tabKeys.current = { KeyT: openTab, KeyW: () => tabs.tabs.length > 1 && closeTab(tabs.active.id) };
+    useEffect(() => {
+        const onKey = (e) => {
+            const run = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat && tabKeys.current[e.code];
+            if (!run || isMobile || e.target.closest?.("input, textarea, [contenteditable=true]") || document.querySelector('[role="dialog"], [role="alertdialog"]'))
+                return;
+            e.preventDefault();
+            run();
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [isMobile]);
+    // A locked vault leaves no file names behind in other tabs
+    const wasUnlocked = useRef(false);
+    useEffect(() => {
+        if (wasUnlocked.current && !isVaultUnlocked)
+            queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] === "files" && String(queryKey[1]).startsWith("/Vault") });
+        wasUnlocked.current = isVaultUnlocked;
+    }, [isVaultUnlocked, queryClient]);
     const cancelDelete = () => {
         setDeleteDialog(null);
     };
     // Determine the selected filter based on the current path
     useEffect(() => {
-        if (selectedFilter.startsWith("cloud:")) {
+        if (selectedFilter.startsWith("cloud:"))
             return;
-        }
-        // Map folder name to filter
-        const folderMap = {
-            "Home": "all",
-            "Telegram Inbox": "inbox",
-            "Starred": "starred",
-            "Trash": "trash",
-            "Private Vault": "vault",
-            "Vault": "vault",
-        };
-        // Check if we are inside Private Vault (root or any subfolder)
-        const rootFolder = currentPath[0];
-        const isInsideVault = rootFolder === "Private Vault" || rootFolder === "Vault";
-        // If we're in a default folder, select the corresponding filter
-        const currentFolderName = currentPath[currentPath.length - 1];
-        const filter = isInsideVault ? "vault" : (folderMap[currentFolderName] || "all");
+        const filter = sectionOfPath(currentPath);
         // Only update if it's different to prevent infinite loops
-        if (selectedFilter !== filter) {
+        if (selectedFilter !== filter)
             setSelectedFilter(filter);
-        }
     }, [currentPath, selectedFilter]);
     // Opens Files at a stored folder path (Storage "Show in folder", other pages' links)
     const openFolderPath = (folderPath) => {
@@ -647,18 +717,7 @@ export const FileExplorer = () => {
         if (offlineSupported())
             loadOffline().then(() => syncOfflineFolders()).catch(() => { });
     }, []);
-    // Places where nothing can be added (uploads, new folders); returns why, or null when allowed
-    const newItemBlockedReason = () => {
-        if (isInboxMode)
-            return "Telegram Inbox only holds files that arrive from Telegram. Open Home or a folder to add files.";
-        if (isEffectiveTrashMode)
-            return "You can't add files to Trash. Open Home or a folder first.";
-        if (selectedFilter === "starred" || currentFolder === "Starred")
-            return "Starred only lists starred items. Open Home or a folder to add files.";
-        if (isCloudMode && (!cloudFolderId || ["root", "google_drive", "trash", "starred", "shared_with_me"].includes(cloudFolderId)))
-            return "Open My Drive, or a folder inside it, to add files.";
-        return null;
-    };
+    const newItemBlockedReason = () => whyNotHere(place);
     // Where server downloads (Instagram, video) save by default: the place that is open now
     const saveDefaultDestination = () => {
         const realDriveFolder = !["root", "google_drive", "starred", "trash", "shared_with_me"].includes(cloudFolderId);
@@ -733,7 +792,8 @@ export const FileExplorer = () => {
       <Sidebar selectedFilter={selectedFilter} activeView={activeView} onNavigateView={handleNavigateView} onDrop={handleSidebarDrop} onAction={runShellAction} onOpenPalette={() => setPaletteOpen(true)} isCollapsed={sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed(prev => !prev)} isVaultUnlocked={isVaultUnlocked}/>
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-      <ErrorBoundary name="This page" key={activeView}>
+      <TabBar tabs={tabs.tabs} activeId={tabs.active.id} canBack={tabs.canBack} canForward={tabs.canForward} full={tabs.full} onBack={tabs.back} onForward={tabs.forward} onSelect={selectTab} onClose={closeTab} onNew={openTab} onMove={tabs.move} onDropOn={dropOnTab}/>
+      <ErrorBoundary name="This page" key={activeView === "files" ? "files" : `${tabs.active.id}:${activeView}`}>
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {view === "settings" ? (<div key="settings" className={PAGE_CLASS}>
             <Suspense fallback={<PanelLoading />}>
@@ -786,7 +846,7 @@ export const FileExplorer = () => {
 
             <SectionStatus section={getSection({ isTrash: isEffectiveTrashMode, isVault: isVaultMode, isInbox: isInboxMode, isCloud: isCloudMode })} itemCount={filteredItems.length} driveName={cloudQuery.data?.account_name} driveEmail={cloudQuery.data?.account_email} onEmptyTrash={() => setEmptyTrashDialogOpen(true)} onLockVault={handleLockVault} vaultAutoLockMinutes={vaultAutoLockMinutes}/>
 
-            <FileGrid items={filteredItems} viewMode={viewMode} onNavigate={handleNavigate} itemCount={filteredItems.length} onCopy={handleCopy} onCut={handleCut} onPaste={hasClipboard && !isClipboardPasted() ? handlePaste : undefined} onDelete={handleDelete} onRename={handleRename} isVaultMode={isVaultMode} onMoveToVault={handleMoveToVault} onMoveToHome={handleMoveToHome} onMove={handleMove} onDownload={handleDownload} renamingItem={renamingItem} onRenameConfirm={confirmRename} onRenameCancel={() => setRenamingItem(null)} currentFolder={currentFolder} currentPath={currentPath} currentApiPath={currentApiPath} onNewFolder={() => setNewFolderDialogOpen(true)} isLoading={isLoading} cutItem={clipboard?.operation === "cut" && !isClipboardPasted() ? clipboard.item : null} cutItems={clipboard?.operation === "cut" && !isClipboardPasted() ? cutItems : []} hasClipboard={hasClipboard} isClipboardPasted={isClipboardPasted()} onRefresh={refetch} isTrashMode={isEffectiveTrashMode} onRestoreItem={handleRestoreItem} onToggleStar={handleToggleStar} isCloudMode={isCloudMode} cloudAccountId={cloudAccountId} cloudFolderId={cloudFolderId} isInboxMode={isInboxMode} uploadRequest={uploadRequest} onUploadRequestHandled={() => setUploadRequest(null)} detailsOpen={detailsOpen} onDetailsOpenChange={setDetailsOpen} onBatch={batchActions}/>
+            <FileGrid items={filteredItems} viewMode={viewMode} onNavigate={handleNavigate} itemCount={filteredItems.length} onCopy={handleCopy} onCut={handleCut} onPaste={hasClipboard && !isClipboardPasted() ? handlePaste : undefined} onDelete={handleDelete} onRename={handleRename} isVaultMode={isVaultMode} onMoveToVault={handleMoveToVault} onMoveToHome={handleMoveToHome} onMove={(items, source, folder) => dropItems(items, source, placeOfFolder(folder, place))} onDropHere={(items, source) => dropItems(items, source, place, { quiet: true })} place={place} tabId={tabs.active.id} tabLook={tabLook} onLookRestored={() => setTabLook(null)} lookRef={lookRef} isReady={!isLoading && (isCloudMode || !isPlaceholder)} onOpenInTab={isMobile || isEffectiveTrashMode ? undefined : openFolderInTab} onDownload={handleDownload} renamingItem={renamingItem} onRenameConfirm={confirmRename} onRenameCancel={() => setRenamingItem(null)} currentFolder={currentFolder} currentPath={currentPath} currentApiPath={currentApiPath} onNewFolder={() => setNewFolderDialogOpen(true)} isLoading={isLoading} cutItem={clipboard?.operation === "cut" && !isClipboardPasted() ? clipboard.item : null} cutItems={clipboard?.operation === "cut" && !isClipboardPasted() ? cutItems : []} hasClipboard={hasClipboard} isClipboardPasted={isClipboardPasted()} onRefresh={refetch} isTrashMode={isEffectiveTrashMode} onRestoreItem={handleRestoreItem} onToggleStar={handleToggleStar} isCloudMode={isCloudMode} cloudAccountId={cloudAccountId} cloudFolderId={cloudFolderId} isInboxMode={isInboxMode} uploadRequest={uploadRequest} onUploadRequestHandled={() => setUploadRequest(null)} detailsOpen={detailsOpen} onDetailsOpenChange={setDetailsOpen} onBatch={batchActions}/>
 
             {/* Pagination Controls */}
             <FilePagination pagination={effectivePagination} currentPage={page} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(newSize) => {

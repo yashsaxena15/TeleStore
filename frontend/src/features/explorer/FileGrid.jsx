@@ -31,6 +31,7 @@ import { isProtectedItem, protectedSelectionReason } from "@/features/protection
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, } from "@/components/ui/alert-dialog";
 import authService from "@/features/auth/authService";
 import { isItemStarred, getItemKey } from "@/features/explorer/lib/fileCardHelpers";
+import { beginDrag, endDrag, getDrag, isItemDrag, useDrag } from "./lib/dragStore";
 import { useFeatures } from "@/features/settings/useFeatures";
 
 // Heavy viewers are split into their own chunks and load on first open
@@ -39,7 +40,7 @@ const DocumentReaderModal = lazy(() => import("@/features/viewers/DocumentReader
 const ArchiveInspectDialog = lazy(() => import("@/features/archives/ArchiveInspectDialog").then((m) => ({ default: m.ArchiveInspectDialog })));
 export const FileGrid = ({ items, viewMode, onNavigate, itemCount, onCopy, onCut, onPaste, onDelete, onRename, onMove, onDownload, renamingItem, onRenameConfirm, onRenameCancel, currentFolder, onNewFolder, onUploadFiles, // Add this
 onUploadFolder, // Add this
-isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUploaded, onItemsChange, onRefresh, currentPath, currentApiPath, isTrashMode, onRestoreItem, onToggleStar, isVaultMode = false, onMoveToVault, onMoveToHome, isCloudMode = false, cloudAccountId, cloudFolderId, isInboxMode = false, uploadRequest = null, onUploadRequestHandled, detailsOpen = false, onDetailsOpenChange, onBatch = {}, }) => {
+isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUploaded, onItemsChange, onRefresh, currentPath, currentApiPath, isTrashMode, onRestoreItem, onToggleStar, isVaultMode = false, onMoveToVault, onMoveToHome, isCloudMode = false, cloudAccountId, cloudFolderId, isInboxMode = false, uploadRequest = null, onUploadRequestHandled, detailsOpen = false, onDetailsOpenChange, onBatch = {}, place, tabId, tabLook, onLookRestored, lookRef, isReady = true, onDropHere, onOpenInTab, }) => {
     const isEffectiveInboxMode = Boolean(isInboxMode ||
         currentFolder === "Telegram Inbox" ||
         currentApiPath === "/inbox" ||
@@ -56,7 +57,8 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
     const [contextMenu, setContextMenu] = useState(null);
     const offlineIndex = useOfflineIndex();
     const isOffline = (it) => (it.type === "folder" ? Boolean(offlineIndex.folders[folderPathOf(it)]) : Boolean(it.id && offlineIndex.files[it.id]));
-    const [draggedItem, setDraggedItem] = useState(null);
+    const drag = useDrag();
+    const draggedItems = drag?.items || [];
     const [imageViewer, setImageViewer] = useState(null);
     const [documentReader, setDocumentReader] = useState(null);
     const [archiveInspect, setArchiveInspect] = useState(null);
@@ -65,7 +67,6 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
     const { archives: canArchive } = useFeatures();
     const { playMedia } = useMediaPlayer();
     const [isDragActive, setIsDragActive] = useState(false); // Add drag active state
-    const [dropTarget, setDropTarget] = useState(null); // Track drop target
     const [uploadingFiles, setUploadingFiles] = useState(null); // Track uploading files
     const [uploadProgressMap, setUploadProgressMap] = useState({}); // Track real upload progress
     const [isDirectoryUpload, setIsDirectoryUpload] = useState(false); // Track if this is a directory upload
@@ -103,7 +104,7 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
         lastTapRef.current = null;
         setIsSelectionMode(false);
         setFocusedIndex(null);
-    }, [currentFolder, currentApiPath]);
+    }, [currentFolder, currentApiPath, tabId]);
     // Keep focusedIndex within range when items change
     useEffect(() => {
         if (focusedIndex !== null && items && items.length > 0 && focusedIndex >= items.length) {
@@ -139,6 +140,26 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
             return prev;
         });
     }, [items]);
+    // Back in a tab: what was selected and how far it was scrolled, once its files are here
+    useEffect(() => {
+        if (!isReady || !tabLook)
+            return;
+        const keys = new Set(items.map(getItemKey));
+        const selected = (tabLook.selected || []).filter((key) => keys.has(key));
+        setSelectedItems(new Set(selected));
+        setIsSelectionMode(selected.length > 0);
+        const scroll = () => {
+            if (scrollRef.current)
+                scrollRef.current.scrollTop = tabLook.scrollTop || 0;
+        };
+        scroll();
+        // Long folders get their full height only after they have been measured
+        requestAnimationFrame(() => requestAnimationFrame(scroll));
+        onLookRestored?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per tab change, when its files are ready
+    }, [tabLook, isReady]);
+    if (lookRef)
+        lookRef.current = () => ({ selected: [...selectedItems], scrollTop: scrollRef.current?.scrollTop || 0 });
     // Keep active focused DOM element in view and focused
     useEffect(() => {
         if (focusedIndex === null)
@@ -237,10 +258,6 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
     }, [onRefresh, onFileUploaded]);
     useGridKeyboard(stateRef, { setBatchDeleteDialogOpen, setContextMenu, setFocusedIndex, setIsSelectionMode, setLastSelectedIndex, setSelectedItems });
     const dragCounter = useRef(0); // Track drag enter/leave events
-    const draggedItemRef = useRef(null); // Ref for dragged item to access in Tauri events    // Update the ref whenever draggedItem changes
-    useEffect(() => {
-        draggedItemRef.current = draggedItem;
-    }, [draggedItem]);
     // Check if we're running in Tauri
     const isTauri = authService.isTauri();
     // Use the batch thumbnail loader hook
@@ -280,7 +297,7 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
                     dragCounter.current = Math.max(0, dragCounter.current + 1);
                     // Only set drag over state for actual file drags (not internal moves)
                     // In Tauri, we can't access DataTransfer data, so we rely on our internal state
-                    if (!draggedItemRef.current) {
+                    if (!getDrag()) {
                         setIsDragActive(true);
                     }
                 });
@@ -288,7 +305,7 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
                 unlistenDragOver = await eventModule.listen('tauri://drag-over', (event) => {
                     // Keep drag over state for actual file drags (not internal moves)
                     // In Tauri, we can't access DataTransfer data, so we rely on our internal state
-                    if (!draggedItemRef.current) {
+                    if (!getDrag()) {
                         setIsDragActive(true);
                     }
                 });
@@ -302,7 +319,7 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
                         // The payload should contain the file paths
                         // Check if this is an internal move by checking if we have a dragged item
                         // In Tauri, we can't access DataTransfer data, so we rely on our internal state
-                        if (draggedItemRef.current) {
+                        if (getDrag()) {
                             // Don't process as file upload, let the item drop handlers handle it
                             return;
                         }
@@ -534,47 +551,55 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
     };
     const { handleItemClick, handleCheckboxClick, handleSelectAllToggle, handleBatchDownload, handleConfirmBatchDelete } = createSelectionActions({ cloudAccountId, cloudFolderId, currentPath, handleItemOpen, isCloudMode, isLongPressRef, isSelectionMode, isTrashMode, items, lastSelectedIndex, lastTapRef, onDownload, onRefresh, selectedItems, setBatchDeleteDialogOpen, setFocusedIndex, setIsBatchDeleting, setIsSelectionMode, setLastSelectedIndex, setSelectedItems });
     const handleDragStart = (e, item) => {
-        setDraggedItem(item);
+        // Dragging a selected item takes the whole selection along
+        const list = selectedItems.has(getItemKey(item)) ? selectedList : [item];
+        beginDrag(list, place);
         e.dataTransfer.effectAllowed = "move";
-        // Set both application/json and text/plain data to ensure compatibility
         e.dataTransfer.setData("application/json", JSON.stringify(item));
-        e.dataTransfer.setData("text/plain", JSON.stringify(item));
-        // In Tauri, we might need to explicitly set the drag image
+        e.dataTransfer.setData("text/plain", list.map((it) => it.name).join("\n"));
         if (isTauri) {
+            // Create a transparent drag image to avoid Tauri drag-drop issues
             const img = new Image();
             img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
             e.dataTransfer.setDragImage(img, 0, 0);
         }
+        else if (list.length > 1) {
+            const badge = document.createElement("div");
+            badge.textContent = `${list.length} items`;
+            badge.className = "fixed -top-20 left-0 rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground";
+            document.body.append(badge);
+            e.dataTransfer.setDragImage(badge, -12, -12);
+            setTimeout(() => badge.remove());
+        }
     };
-    const handleDragEnd = () => {
-        setDraggedItem(null);
-    };
-    const { handleFileUpload, handleDragEnter, handleDragLeave, handleFileDragOver, handleFileDrop, processItemsWithModernAPI, processItemsWithLegacyAPI, traverseDirectoryWithHandle, traverseDirectoryWithEntry } = createUploadActions({ cloudAccountId, cloudFolderId, currentApiPath, currentFolder, currentPath, dragCounter, isCloudMode, isCloudVirtualSection, isEffectiveInboxMode, isRestrictedEmptyArea, isTrashMode, onFileUploaded, onRefresh, setDraggedItem, setIsDragActive, setShowIndexChatDialog, setShowTelegramVerificationDialog, setUploadProgressMap, setUploadingFiles, uploadProgressMap });
+    const { handleFileUpload, handleDragEnter, handleDragLeave, handleFileDragOver, handleFileDrop, processItemsWithModernAPI, processItemsWithLegacyAPI, traverseDirectoryWithHandle, traverseDirectoryWithEntry } = createUploadActions({ cloudAccountId, cloudFolderId, currentApiPath, currentFolder, currentPath, dragCounter, isCloudMode, isCloudVirtualSection, isEffectiveInboxMode, isRestrictedEmptyArea, isTrashMode, onFileUploaded, onRefresh, setDraggedItem: endDrag, setIsDragActive, setShowIndexChatDialog, setShowTelegramVerificationDialog, setUploadProgressMap, setUploadingFiles, uploadProgressMap });
     // Handle drag over event for items
-    const handleItemDragOver = (e, targetItem) => {
+    const handleItemDragOver = (e) => {
+        if (!isItemDrag(e))
+            return;
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";
-        setDropTarget(targetItem);
     };
-    // Handle drop event on items
     const handleItemDrop = (e, targetItem) => {
+        // Files from the computer go on to the folder that is open
+        if (!isItemDrag(e))
+            return;
         e.preventDefault();
         e.stopPropagation();
-        try {
-            if (!draggedItem || targetItem.type !== "folder" || draggedItem.name === targetItem.name) {
-                // Clear drag state even if we can't move the item
-                setDraggedItem(null);
-                return;
-            }
-            // Pass the target item (folder) to onMove instead of just the name
-            onMove(draggedItem, targetItem);
-            setDraggedItem(null);
-        }
-        catch (error) {
-            // Clear drag state on error
-            setDraggedItem(null);
-            toast.error("Failed to move item. Please try again.");
-        }
+        const { items: list, source } = getDrag();
+        endDrag();
+        if (!list.some((it) => getItemKey(it) === getItemKey(targetItem)))
+            onMove(list, source, targetItem);
+    };
+    // Items let go between the tiles: into the open folder, when they came from another tab
+    const handleAreaDrop = (e) => {
+        if (!isItemDrag(e))
+            return handleFileDrop(e);
+        e.preventDefault();
+        e.stopPropagation();
+        const { items: list, source } = getDrag();
+        endDrag();
+        onDropHere(list, source);
     };
     const getFileIcon = (item) => {
         // For folders, use the Folder icon directly
@@ -611,11 +636,11 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
         return {
             itemKey,
             isRenaming: renamingItem?.index === index,
-            isDragging: Boolean(draggedItem && sameItem(draggedItem)),
+            isDragging: draggedItems.some(sameItem),
             isCut: Boolean((cutItems && cutItems.some(sameItem)) || (cutItem && sameItem(cutItem))),
             isSelected: selectedItems.has(itemKey),
             isFocused: index === focusedIndex,
-            isDropTarget: Boolean(item.type === "folder" && draggedItem && draggedItem.name !== item.name),
+            isDropTarget: Boolean(item.type === "folder" && drag && !draggedItems.some(sameItem)),
             starred: isItemStarred(item),
             offline: !isCloudMode && isOffline(item),
         };
@@ -632,8 +657,8 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
         onFocus: () => setFocusedIndex(index),
         draggable: !s.isRenaming,
         onDragStart: (e) => handleDragStart(e, item),
-        onDragEnd: handleDragEnd,
-        onDragOver: item.type === "folder" ? (e) => handleItemDragOver(e, item) : undefined,
+        onDragEnd: endDrag,
+        onDragOver: item.type === "folder" ? (e) => handleItemDragOver(e) : undefined,
         onDrop: item.type === "folder" ? (e) => handleItemDrop(e, item) : undefined,
         onContextMenu: (e) => {
             if (s.isRenaming)
@@ -650,6 +675,14 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
             if (!s.isRenaming)
                 handleItemClick(e, item, index);
         },
+        // Middle click opens a folder in a new tab, as in Windows and browsers
+        onMouseDown: item.type === "folder" && onOpenInTab ? (e) => e.button === 1 && e.preventDefault() : undefined,
+        onAuxClick: item.type === "folder" && onOpenInTab ? (e) => {
+            if (e.button !== 1)
+                return;
+            e.preventDefault();
+            onOpenInTab(item);
+        } : undefined,
         onDoubleClick: (e) => {
             if (s.isRenaming)
                 return;
@@ -685,7 +718,7 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
     // Everything a tile or row needs from here (see items/FileItems.jsx)
     const itemKeyOf = (item, index) => getItemKey(item) || index;
     const itemCtx = { getItemState, itemRowProps, checkbox, starOrRestore, rowActions, openItemContextMenu, getFileIcon, loadedThumbnails, loadingStates, onRenameConfirm, onRenameCancel };
-    return (<div className="flex-1 flex flex-col bg-background select-none min-h-0 overflow-hidden" data-drag-container onDragOver={handleFileDragOver} onDragEnter={handleDragEnter} onDragLeave={handleDragLeave} onDrop={handleFileDrop}>
+    return (<div className="flex-1 flex flex-col bg-background select-none min-h-0 overflow-hidden" data-drag-container onDragOver={handleFileDragOver} onDragEnter={handleDragEnter} onDragLeave={handleDragLeave} onDrop={handleAreaDrop}>
       {/* Hidden file input for regular file uploads */}
       <input type="file" ref={fileInputRef} className="hidden" multiple onChange={(e) => {
             if (e.target.files && e.target.files.length > 0) {
@@ -792,7 +825,7 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
       </div>
 
       {/* Context Menu */}
-      {contextMenu && <GridContextMenu offlineIndex={offlineIndex} onSelectionAction={handleSelectionAction} cloudAccountId={cloudAccountId} cloudFolderId={cloudFolderId} contextMenu={contextMenu} currentApiPath={currentApiPath} currentPath={currentPath} handleItemOpen={handleItemOpen} hasClipboard={hasClipboard} isClipboardPasted={isClipboardPasted} isCloudMode={isCloudMode} isRestrictedEmptyArea={isRestrictedEmptyArea} isTrashMode={isTrashMode} isVaultMode={isVaultMode} items={items} onCopy={onCopy} onCut={onCut} onDelete={onDelete} onDownload={onDownload} onMoveToHome={onMoveToHome} onMoveToVault={onMoveToVault} onNewFolder={onNewFolder} onPaste={onPaste} onRefresh={onRefresh} onRename={onRename} onRestoreItem={onRestoreItem} onToggleStar={onToggleStar} openDetails={openDetails} selectedItems={selectedItems} setArchiveInspect={setArchiveInspect} setCompressDialog={setCompressDialog} setContextMenu={setContextMenu} triggerDirectoryUpload={triggerDirectoryUpload} triggerFileUpload={triggerFileUpload}/>}
+      {contextMenu && <GridContextMenu offlineIndex={offlineIndex} onSelectionAction={handleSelectionAction} cloudAccountId={cloudAccountId} cloudFolderId={cloudFolderId} contextMenu={contextMenu} currentApiPath={currentApiPath} currentPath={currentPath} handleItemOpen={handleItemOpen} onOpenInTab={onOpenInTab} hasClipboard={hasClipboard} isClipboardPasted={isClipboardPasted} isCloudMode={isCloudMode} isRestrictedEmptyArea={isRestrictedEmptyArea} isTrashMode={isTrashMode} isVaultMode={isVaultMode} items={items} onCopy={onCopy} onCut={onCut} onDelete={onDelete} onDownload={onDownload} onMoveToHome={onMoveToHome} onMoveToVault={onMoveToVault} onNewFolder={onNewFolder} onPaste={onPaste} onRefresh={onRefresh} onRename={onRename} onRestoreItem={onRestoreItem} onToggleStar={onToggleStar} openDetails={openDetails} selectedItems={selectedItems} setArchiveInspect={setArchiveInspect} setCompressDialog={setCompressDialog} setContextMenu={setContextMenu} triggerDirectoryUpload={triggerDirectoryUpload} triggerFileUpload={triggerFileUpload}/>}
 
       {/* Image Viewer */}
       <Suspense fallback={null}>

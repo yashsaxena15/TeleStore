@@ -15,7 +15,7 @@ import { getItemKey, isItemStarred } from "../lib/fileCardHelpers";
 import { canShare } from "@/features/sharing/shareHelpers";
 import { requestShare } from "@/features/sharing/requestShare";
 
-export const GridContextMenu = ({ offlineIndex, cloudAccountId, cloudFolderId, contextMenu, currentApiPath, currentPath, handleItemOpen, hasClipboard, isClipboardPasted, isCloudMode, isRestrictedEmptyArea, isTrashMode, isVaultMode, items, onCopy, onCut, onDelete, onDownload, onMoveToHome, onMoveToVault, onNewFolder, onPaste, onRefresh, onRename, onRestoreItem, onSelectionAction, onToggleStar, openDetails, selectedItems, setArchiveInspect, setCompressDialog, setContextMenu, triggerDirectoryUpload, triggerFileUpload }) => {
+export const GridContextMenu = ({ offlineIndex, cloudAccountId, cloudFolderId, contextMenu, currentApiPath, currentPath, handleItemOpen, onOpenInTab, hasClipboard, isClipboardPasted, isCloudMode, isRestrictedEmptyArea, isTrashMode, isVaultMode, items, onCopy, onCut, onDelete, onDownload, onMoveToHome, onMoveToVault, onNewFolder, onPaste, onRefresh, onRename, onRestoreItem, onSelectionAction, onToggleStar, openDetails, selectedItems, setArchiveInspect, setCompressDialog, setContextMenu, triggerDirectoryUpload, triggerFileUpload }) => {
     // Right-clicking one of several selected items acts on all of them (the menu shows the count)
     const onSelection = Boolean(contextMenu.item && selectedItems.size > 1 && selectedItems.has(getItemKey(contextMenu.item)) && onSelectionAction);
     const forSelection = (id, single) => () => {
@@ -68,7 +68,7 @@ export const GridContextMenu = ({ offlineIndex, cloudAccountId, cloudFolderId, c
             else {
                 copyStreamUrl(contextMenu.item.name);
             }
-        }} onOpen={() => contextMenu.item && handleItemOpen(contextMenu.item)} onCopy={() => {
+        }} onOpenInTab={onOpenInTab && (() => onOpenInTab(contextMenu.item))} onOpen={() => contextMenu.item && handleItemOpen(contextMenu.item)} onCopy={() => {
             if (!contextMenu.item)
                 return;
             const itemKey = getItemKey(contextMenu.item);
