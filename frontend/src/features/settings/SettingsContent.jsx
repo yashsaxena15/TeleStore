@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Settings as SettingsIcon, UserRound, Palette, Plug, FolderDown, Cloud, ShieldCheck, Users } from "lucide-react";
+import { Settings as SettingsIcon, UserRound, Palette, Plug, FolderDown, Cloud, Send, ShieldCheck, Users } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { useIsOwner } from "@/hooks/useShellData";
 import { cn } from "@/lib/utils";
@@ -9,14 +9,15 @@ import { AppearanceSection } from "./sections/AppearanceSection";
 import { ConnectionSection } from "./sections/ConnectionSection";
 import { DownloadsSection } from "./sections/DownloadsSection";
 import { IntegrationsSection } from "./sections/IntegrationsSection";
+import { TelegramSection } from "./sections/TelegramSection";
 import { VaultSection } from "./sections/VaultSection";
 import { UsersSection } from "./sections/UsersSection";
 import { settingsTabFromLocation, SETTINGS_TABS } from "./settingsTabs";
 
-const ICONS = { account: UserRound, appearance: Palette, connection: Plug, downloads: FolderDown, integrations: Cloud, vault: ShieldCheck, users: Users };
+const ICONS = { account: UserRound, appearance: Palette, connection: Plug, telegram: Send, downloads: FolderDown, integrations: Cloud, vault: ShieldCheck, users: Users };
 
 /**
- * Settings, with a sub-menu: Account, Appearance, Connection, Downloads, Integrations, Vault, Users (owner).
+ * Settings, with a sub-menu: Account, Appearance, Connection, Telegram, Downloads, Integrations, Vault, Users (owner).
  * The tab lives in the URL (/settings?tab=vault); the old /profile and /users addresses open their tab.
  */
 export const SettingsContent = ({ onOpenDrive, onOpenVault, onLogout }) => {
@@ -37,6 +38,7 @@ export const SettingsContent = ({ onOpenDrive, onOpenVault, onLogout }) => {
         account: <AccountSection onLogout={onLogout}/>,
         appearance: <AppearanceSection />,
         connection: <ConnectionSection />,
+        telegram: <TelegramSection />,
         downloads: <DownloadsSection />,
         integrations: <IntegrationsSection onOpenDrive={onOpenDrive}/>,
         vault: <VaultSection onOpenVault={onOpenVault}/>,

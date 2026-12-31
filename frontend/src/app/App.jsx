@@ -17,6 +17,8 @@ const Login = lazy(() => import("@/features/auth/Login"));
 const NotFound = lazy(() => import("@/app/pages/NotFound"));
 // The public page of a shared link (no sign-in)
 const SharedLink = lazy(() => import("@/app/pages/SharedLink"));
+// Trying the browser's own Telegram connection by hand (not linked from anywhere)
+const TelegramTrial = lazy(() => import("@/features/telegram/TelegramTrial"));
 const queryClient = new QueryClient();
 // Debug component to log current route
 const RouteDebugger = () => {
@@ -31,6 +33,7 @@ const AppRoutes = () => {
       <Routes>
         <Route path="/login" element={<Suspense fallback={null}><Login /></Suspense>}/>
         <Route path="/s/:token" element={<Suspense fallback={null}><SharedLink /></Suspense>}/>
+        <Route path="/telegram-trial" element={<Suspense fallback={null}><TelegramTrial /></Suspense>}/>
         <Route path="/settings" element={<Index />}/>
         <Route path="/profile" element={<Index />}/>
         <Route path="/downloads" element={<Index />}/>

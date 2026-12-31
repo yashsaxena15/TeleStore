@@ -3,6 +3,7 @@ export const SETTINGS_TABS = [
     { id: "account", label: "Account" },
     { id: "appearance", label: "Appearance" },
     { id: "connection", label: "Connection" },
+    { id: "telegram", label: "Telegram" },
     { id: "downloads", label: "Downloads" },
     { id: "integrations", label: "Integrations" },
     { id: "vault", label: "Vault" },
