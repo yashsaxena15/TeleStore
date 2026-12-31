@@ -3,6 +3,8 @@
 // download streams in so even very large files never sit in memory. The list of what is saved
 // (see offlineIndex.js) is a JSON file next to them. Saved folders are kept in step: new files
 // in them are saved and removed ones dropped whenever the app opens or the Offline page is shown.
+import { chooseDownloadSource } from "@/features/telegram/downloadSource";
+import { resolveDownload } from "@/features/telegram/mediaSource";
 import { useEffect, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { api, fetchWithTimeout, getApiBaseUrl } from "@/lib/api";
@@ -154,12 +156,45 @@ async function ensureSpace(needed) {
     if (free !== null) throw new Error(`Not enough space in this browser: needs ${fmt(needed)}, ${fmt(free)} free`);
 }
 
-// Streams one file from the server into its saved copy. onBytes(done, total) reports progress.
-async function downloadInto(item, onBytes) {
+// One file's bytes from the server: { total, type, body }
+async function fromServer(item) {
     const url = `${getApiBaseUrl() || ""}/dl/${encodeURIComponent(item.name)}?file_id=${encodeURIComponent(item.id)}`;
     const response = await fetchWithTimeout(url, { credentials: "include" }, 60000);
     if (!response.ok || !response.body) throw new Error(`The server answered ${response.status}`);
-    const total = Number(response.headers.get("content-length")) || item.size || 0;
+    return { total: Number(response.headers.get("content-length")) || item.size || 0, type: (response.headers.get("content-type") || "").split(";")[0], body: response.body };
+}
+
+// …or straight from Telegram
+async function fromTelegram(item) {
+    const [{ openFile }, { readRange }] = await Promise.all([import("@/features/telegram/telegramFiles"), import("@/features/telegram/blockReader")]);
+    const file = await openFile(item.id);
+    if (!file.size) return { total: 0, type: file.mime, body: new Blob([]).stream() };
+    const blocks = readRange(file, 0, file.size - 1, { background: true });
+    const body = new ReadableStream({
+        async pull(controller) {
+            const { value, done } = await blocks.next();
+            if (done) controller.close();
+            else controller.enqueue(value);
+        },
+        cancel: () => { blocks.return(); },
+    });
+    return { total: file.size, type: file.mime, body };
+}
+
+/** Where a file to keep offline comes from: "telegram", "server", or null when the person closed the
+ *  question. The background sync (`quiet`) doesn't ask: without a Telegram sign-in it uses the server,
+ *  and when Telegram fails the file waits for the next sync. */
+async function offlineSource(item, quiet) {
+    if (!quiet) return chooseDownloadSource(item);
+    const found = await resolveDownload(item);
+    if (!found.ask) return found;
+    if (found.signIn) return { from: "server" };
+    throw new Error(found.error);
+}
+
+// Streams one file into its saved copy. onBytes(done, total) reports progress.
+async function downloadInto(item, from, onBytes) {
+    const { total, type, body } = await (from === "telegram" ? fromTelegram(item) : fromServer(item));
     const { files } = await dirs();
     const name = storageName(item.id);
     const existed = isSavedOffline(item.id);
@@ -175,14 +210,14 @@ async function downloadInto(item, onBytes) {
         },
     });
     try {
-        await response.body.pipeThrough(counter).pipeTo(out);
+        await body.pipeThrough(counter).pipeTo(out);
     }
     catch (error) {
         if (!existed) await files.removeEntry(name).catch(() => { });
         throw error;
     }
     forgetUrl(item.id);
-    return { size: done, type: (response.headers.get("content-type") || "").split(";")[0] };
+    return { size: done, type };
 }
 
 // Every file inside a folder, at any depth, as file items
@@ -209,6 +244,7 @@ async function saveAll(jobs, { quiet = false } = {}) {
     const toastId = quiet ? null : toast.loading(jobs.length === 1 ? `Saving “${jobs[0].item.name}” offline…` : `Saving ${jobs.length} files offline…`);
     let failed = 0;
     let lastShown = 0;
+    let serverChosen = false; // said once for all of them
     for (const [n, job] of jobs.entries()) {
         const { item, folder } = job;
         if (isSavedOffline(item.id)) {
@@ -216,7 +252,13 @@ async function saveAll(jobs, { quiet = false } = {}) {
             continue;
         }
         try {
-            const { size, type } = await downloadInto(item, (done, total) => {
+            const source = serverChosen ? { from: "server" } : await offlineSource(item, quiet);
+            if (!source) {
+                if (toastId) toast.info("Stopped saving offline.", { id: toastId });
+                return;
+            }
+            serverChosen ||= Boolean(source.chosen);
+            const { size, type } = await downloadInto(item, source.from, (done, total) => {
                 const now = Date.now();
                 if (!toastId || now - lastShown < 250) return;
                 lastShown = now;

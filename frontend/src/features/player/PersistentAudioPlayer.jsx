@@ -319,7 +319,7 @@ export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onT
         <span className="text-xs font-semibold">Queue</span>
         <span className="text-[11px] text-muted-foreground font-mono ml-auto">{currentIndex + 1} of {playlist.length}</span>
       </div>);
-    const download = () => downloadManager.addDownload(activeTrack.url, activeTrack.name);
+    const download = () => downloadManager.addDownload(activeTrack.url, activeTrack.name, activeTrack.fileItem);
 
     const badge = source.status === "play" && !source.url.startsWith("blob:") && <SourceBadge short direct={source.direct} className="ml-1.5 bg-muted text-muted-foreground"/>;
 

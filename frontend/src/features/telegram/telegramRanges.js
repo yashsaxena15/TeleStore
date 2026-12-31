@@ -14,12 +14,15 @@ export function* blocksFor(parts, start, end) {
     }
 }
 
-/** Runs `fetchOne` on each item, `ahead` at a time, and yields the results in order. */
+/** Runs `fetchOne` on each item, `ahead` at a time, and yields the results in order. `ahead` may be a
+ *  function of how many were already yielded. */
 export async function* inOrder(items, fetchOne, ahead) {
+    let yielded = 0;
     const source = items[Symbol.iterator]();
     const running = [];
     const fill = () => {
-        while (running.length < ahead) {
+        const limit = typeof ahead === "function" ? ahead(yielded) : ahead;
+        while (running.length < limit) {
             const next = source.next();
             if (next.done) return;
             const job = fetchOne(next.value);
@@ -30,6 +33,7 @@ export async function* inOrder(items, fetchOne, ahead) {
     fill();
     while (running.length) {
         const result = await running.shift();
+        yielded++;
         fill();
         yield result;
     }
@@ -50,15 +54,22 @@ export function recentBlocks(max, graceMs = 2000) {
         entry.job.catch(() => forget(key, entry)); // a failed block is asked for again next time
         return entry;
     };
+    const makeRoom = (key) => {
+        for (const doneOnly of [true, false]) {
+            if (kept.size <= max) return;
+            for (const [old, { users, done }] of kept) {
+                if (kept.size <= max) return;
+                if (!users && old !== key && (done || !doneOnly)) kept.delete(old);
+            }
+        }
+    };
     const read = async (key, fetchOne, signal) => {
         signal?.throwIfAborted();
         const entry = kept.get(key) ?? start(key, fetchOne);
         kept.delete(key);
         kept.set(key, entry);
-        for (const [old, { users }] of kept) {
-            if (kept.size <= max) break;
-            if (!users && old !== key) kept.delete(old);
-        }
+        entry.done = false;
+        makeRoom(key);
         entry.users++;
         let onAbort;
         try {
@@ -76,5 +87,17 @@ export function recentBlocks(max, graceMs = 2000) {
             }, graceMs);
         }
     };
-    return { read, clear: () => kept.clear() };
+    return {
+        read,
+        clear: () => kept.clear(),
+        /** This block won't be needed again soon: it's the first to go when room is needed. */
+        done(key) {
+            const entry = kept.get(key);
+            if (entry) entry.done = true;
+        },
+        room(blocks) {
+            max = blocks;
+            makeRoom();
+        },
+    };
 }

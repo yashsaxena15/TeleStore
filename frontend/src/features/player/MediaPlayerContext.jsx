@@ -21,7 +21,7 @@ const SourcedVideo = ({ media, ...props }) => {
     return (<>
       {!props.isMini && (<div className="fixed inset-0 z-50 bg-[#0a0a0a] text-white grid place-items-center" role="status">
           <div className="grid gap-4 justify-items-center px-6 text-center">
-            {source.status === "preparing" && <><Loader2 className="w-10 h-10 animate-spin"/><p className="text-sm text-white/80">Opening from Telegram…</p></>}
+            {source.status === "preparing" && <><Loader2 className="w-10 h-10 animate-spin"/><p className="text-sm text-white/80">Opening…</p></>}
             <button type="button" onClick={props.onClose} className="h-9 px-4 rounded-md border border-white/20 text-sm hover:bg-white/10">Close</button>
           </div>
         </div>)}
@@ -168,7 +168,7 @@ export const MediaPlayerProvider = ({ children }) => {
           isMini={isVideoMini}
           onMiniChange={setIsVideoMini}
           onDownload={() => {
-            downloadManager.addDownload(currentMedia.url, currentMedia.fileName || currentMedia.name);
+            downloadManager.addDownload(currentMedia.url, currentMedia.fileName || currentMedia.name, currentMedia.fileItem);
           }}
           onClose={closeMedia}
         />

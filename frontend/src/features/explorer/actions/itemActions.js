@@ -265,7 +265,7 @@ const handleDownload = async (item) => {
         console.log('[FileExplorer] handleDownload - constructed URL:', downloadUrl);
         // Add to download manager for tracking - this will automatically start the download
         // The download manager will handle adding auth tokens as needed
-        const downloadId = downloadManager.addDownload(downloadUrl, item.name);
+        const downloadId = downloadManager.addDownload(downloadUrl, item.name, item);
         // The download is now handled by the download manager's queue system
         // We don't need to call downloadFile directly
     }

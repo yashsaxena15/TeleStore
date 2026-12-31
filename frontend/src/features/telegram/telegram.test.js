@@ -42,6 +42,14 @@ describe("inOrder", () => {
         expect(got).toEqual([1, 2, 3, 4, 5]);
         expect(most).toBe(3);
     });
+    it("can ask for more at once as it goes on", async () => {
+        const started = [];
+        const run = inOrder([1, 2, 3, 4, 5, 6], async (n) => { started.push(n); return n; }, (done) => 1 + done);
+        await run.next();
+        expect(started).toEqual([1, 2, 3]);
+        await run.next();
+        expect(started).toEqual([1, 2, 3, 4, 5]);
+    });
     it("reports a failure at its place", async () => {
         const got = [];
         await expect((async () => {
@@ -66,6 +74,20 @@ describe("recentBlocks", () => {
         await read("a");
         await read("b");
         expect(fetched).toEqual(["a", "b", "c", "b"]);
+    });
+    it("lets go first of what isn't needed any more", async () => {
+        const fetched = [];
+        const blocks = recentBlocks(2);
+        const read = (key) => blocks.read(key, async () => { fetched.push(key); return key; });
+        await read("a");
+        await read("b");
+        blocks.done("b");
+        await read("c");
+        await read("a");
+        expect(fetched).toEqual(["a", "b", "c"]);
+        blocks.room(1);
+        await read("c");
+        expect(fetched).toEqual(["a", "b", "c", "c"]);
     });
     it("asks again after a failure", async () => {
         const blocks = recentBlocks(2);
@@ -163,7 +185,7 @@ describe("service worker /tg/", () => {
     it("sends a whole file, sandboxed", async () => {
         const { answer, asked } = run(content, file);
         const response = await answer;
-        expect(asked[0]).toEqual({ type: "tg-open", fileId: "abc" });
+        expect(asked[0]).toEqual({ type: "tg-open", v: 2, fileId: "abc", download: null });
         expect(response.status).toBe(200);
         expect(response.headers.get("content-security-policy")).toContain("sandbox");
         expect(response.headers.get("content-disposition")).toBe("inline; filename*=UTF-8''a%27b%20%281%29.mp4");
@@ -181,7 +203,13 @@ describe("service worker /tg/", () => {
     it("never shows a file that could run as a page of the site", async () => {
         for (const mime of ["text/html", "image/svg+xml", "application/xhtml+xml", "text/javascript"])
             expect((await run(content, { ...file, mime }).answer).headers.get("content-disposition")).toMatch(/^attachment/);
-        expect((await run(content, file, {}, "?download=1").answer).headers.get("content-disposition")).toMatch(/^attachment/);
+        const saved = run(content, file, {}, "?download=d1");
+        expect((await saved.answer).headers.get("content-disposition")).toMatch(/^attachment/);
+    });
+    it("tells the page which download asks, and fails it when the page says so in between", async () => {
+        const { answer, asked } = run(content, file, {}, "?download=d1");
+        await answer;
+        expect(asked[0].download).toBe("d1");
     });
     it("says so when no open page is signed in to Telegram", async () => {
         expect((await run(content, null).answer).status).toBe(503);
