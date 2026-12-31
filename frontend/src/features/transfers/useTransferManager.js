@@ -102,7 +102,7 @@ export const useTransferManager = () => {
     const cancelDownload = useCallback((id) => downloadManager.cancelDownload(id), []);
     const retryDownload = useCallback((download) => {
         downloadManager.cancelDownload(download.id);
-        downloadManager.addDownload(download.url, download.filename);
+        downloadManager.addDownload(download.url, download.filename, download.item);
     }, []);
     // Remote Transfer Actions
     const cancelRemoteTransfer = useCallback(async (taskId) => {

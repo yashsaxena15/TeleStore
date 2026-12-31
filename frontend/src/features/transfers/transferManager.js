@@ -19,7 +19,7 @@ export class TransferManager {
     }
     hasActiveTransfers() {
         const hasUploading = uploadManager.getUploads().some(u => u.status === 'uploading');
-        const hasDownloading = downloadManager.getDownloads().some(d => d.status === 'downloading');
+        const hasDownloading = downloadManager.getDownloads().some(d => d.status === 'downloading' || (d.status === 'paused' && d.direct));
         return hasUploading || hasDownloading;
     }
 }

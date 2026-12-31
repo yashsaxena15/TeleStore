@@ -2,6 +2,7 @@ import { useEffect, lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
+import { DownloadSourceDialog } from "@/features/telegram/DownloadSourceDialog";
 import Index from "@/app/pages/Index";
 import { DockProvider } from "@/components/layout/dock/DockContext";
 import logger from "@/lib/logger";
@@ -72,6 +73,8 @@ const App = () => {
                 <Toaster />
                 {/* "Confirm it's you" for protected items (see features/protection) */}
                 <ProtectionDialog />
+                {/* Where to download from when Telegram can't be used (see features/telegram) */}
+                <DownloadSourceDialog />
               </div>
             </div>
           </BrowserRouter>

@@ -3,13 +3,18 @@
 // (/direct/prepare, /direct/complete): no file data passes through it.
 import { InputMedia } from "@mtcute/web";
 import { request } from "@/lib/api";
-import { errorCode, noteFailure, requireTelegram } from "./telegramClient";
+import { errorCode, friendly, isReady, noteFailure, requireTelegram } from "./telegramClient";
 import { mediaType } from "./mediaTypes";
-import { BLOCK, blocksFor, inOrder, recentBlocks } from "./telegramRanges";
+import { BLOCK } from "./telegramRanges";
+import { forgetBlocks } from "./blockReader";
+import { requestGate } from "./requestGate";
+import { noteWait } from "./readStatus";
+import { serveSource } from "./telegramStream";
 
 let files = new Map(); // file id → { name, size, mime, parts }
 let filesOf = null; // the connection they were found with
-const recent = recentBlocks(40); // 20 MB
+const gate = requestGate(6);
+const LONGEST_WAIT = 180; // seconds; longer isn't the usual slowing down
 
 const notDirect = (message) => Object.assign(new Error(message), { notDirect: true });
 
@@ -22,13 +27,16 @@ async function readMedia(tg, part) {
     return { location, dcId: media.dcId, mime: media.mimeType };
 }
 
+/** Lets this page's players and downloads read from Telegram. */
+export const serveTelegram = () => serveSource("", { has: isReady, open: openFile, reason: friendly });
+
 /** Where a file is in Telegram (kept while the page is open). An error with `notDirect` means this
  *  file only opens through the server (the vault, someone else's, or kept outside the channel). */
 export async function openFile(fileId) {
     const { tg, channel } = await requireTelegram();
     if (filesOf !== tg) {
         files = new Map(); // another sign-in: nothing found before counts
-        recent.clear();
+        forgetBlocks();
         filesOf = tg;
     }
     if (files.has(fileId)) return files.get(fileId);
@@ -38,57 +46,47 @@ export async function openFile(fileId) {
     if (found.parts.some((part) => part.chat_id !== channel)) throw notDirect("This file isn't kept in your storage channel.");
     const media = await readMedia(tg, found.parts[0]);
     const file = { id: fileId, name: found.name, size: found.size, mime: mediaType(found.name, media.mime), parts: found.parts, media: [Promise.resolve(media)] };
+    file.fetchBlock = (block, options) => fetchBlock(file, block, options);
     files.set(fileId, file);
     return file;
 }
 
-async function fetchBlock(tg, file, block, signal) {
+/** Seconds Telegram asks this account to wait, or 0 when `error` is something else. */
+const waitAsked = (error) => (/^FLOOD_(PREMIUM_)?WAIT/.test(errorCode(error)) ? Math.max(1, Number(error.seconds) || 0) : 0);
+
+async function fetchBlock(file, block, { signal, rank }) {
     const part = file.parts[block.part];
-    for (let attempt = 0; ; attempt++) {
+    const turn = gate.takeTurn();
+    for (let renewed = 0; ;) {
+        const { tg } = await requireTelegram();
         file.media[block.part] ??= readMedia(tg, part);
         const used = file.media[block.part];
         try {
             const { location, dcId } = await used;
-            signal?.throwIfAborted();
-            const got = await tg.call(
+            const got = await gate.run(() => tg.call(
                 { _: "upload.getFile", location, offset: block.offset, limit: BLOCK },
-                { dcId, kind: "download", maxRetryCount: 10, floodSleepThreshold: Infinity, abortSignal: signal },
-            );
+                { dcId, kind: "download", maxRetryCount: 10, floodSleepThreshold: 0, abortSignal: signal },
+            ), { rank, turn, signal });
             if (got._ !== "upload.file") throw new Error("Telegram sent this file in a form the browser can't read.");
             return got.bytes;
         }
         catch (error) {
-            // Telegram's pass to a file runs out after a while: read the message again for a new one
-            const again = attempt < 2 && !signal?.aborted && /^(FILE_REFERENCE_|FILEREF_)/.test(errorCode(error));
-            if (file.media[block.part] === used) file.media[block.part] = undefined;
-            if (!again) {
-                await noteFailure(error);
-                throw error;
+            const seconds = waitAsked(error);
+            if (seconds && seconds <= LONGEST_WAIT && !signal?.aborted) {
+                // The limit is the account's: every block waits, not only this one
+                gate.quiet(seconds * 1000);
+                noteWait(seconds * 1000);
+                continue;
             }
+            if (file.media[block.part] === used) file.media[block.part] = undefined;
+            // Telegram's pass to a file runs out after a while: read the message again for a new one
+            if (renewed < 2 && !signal?.aborted && /^(FILE_REFERENCE_|FILEREF_)/.test(errorCode(error))) {
+                renewed++;
+                continue;
+            }
+            await noteFailure(error);
+            throw error;
         }
-    }
-}
-
-async function readBlock(tg, file, block, signal) {
-    const whole = await recent.read(`${file.id} ${block.part} ${block.offset}`, (stop) => fetchBlock(tg, file, block, stop), signal);
-    const bytes = whole.subarray(block.skip, block.skip + block.take);
-    if (bytes.length !== block.take) throw new Error("Telegram sent less of the file than expected.");
-    return bytes;
-}
-
-/** Bytes start..end (both included) of a file, in order, fetched `ahead` blocks at a time. */
-export async function* readRange(file, start, end, { signal, ahead = 4 } = {}) {
-    const { tg } = await requireTelegram();
-    const stop = new AbortController();
-    const onAbort = () => stop.abort(signal.reason);
-    if (signal?.aborted) onAbort();
-    signal?.addEventListener("abort", onAbort);
-    try {
-        yield* inOrder(blocksFor(file.parts, start, end), (block) => readBlock(tg, file, block, stop.signal), ahead);
-    }
-    finally {
-        signal?.removeEventListener("abort", onAbort);
-        stop.abort(); // blocks still on their way aren't needed any more
     }
 }
 

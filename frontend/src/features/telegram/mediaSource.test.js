@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const telegram = vi.hoisted(() => ({ open: async () => ({}), state: { status: "ready" } }));
-vi.mock("./telegramFiles", () => ({ openFile: (id) => telegram.open(id) }));
-vi.mock("./telegramStream", () => ({ serveStreams: () => { }, streamUrl: (id) => `/tg/${id}` }));
+const server = vi.hoisted(() => ({ ordered: async () => null }));
+vi.mock("./telegramFiles", () => ({ openFile: (id) => telegram.open(id), serveTelegram: () => { } }));
+vi.mock("./serverFiles", () => ({ orderedThroughServer: (media) => server.ordered(media) }));
 vi.mock("./telegramClient", () => ({ getState: () => telegram.state, friendly: (e) => e.message }));
 
 const video = (over = {}, item = {}) => ({ url: "/dl/a.mp4", fileName: "a.mp4", fileItem: { id: "f1", file_path: "/Home", ...item }, ...over });
@@ -17,6 +18,8 @@ describe("where media plays from", () => {
         vi.stubGlobal("navigator", { serviceWorker: { controller: {}, getRegistration: async () => ({}) } });
         telegram.open = async () => ({});
         telegram.state = { status: "ready" };
+        server.ordered = async () => null;
+        vi.stubGlobal("window", {});
         vi.resetModules();
         source = await import("./mediaSource");
     });
@@ -74,5 +77,30 @@ describe("where media plays from", () => {
         expect((await source.resolveSource(video())).direct).toBe(false);
         vi.stubGlobal("navigator", {});
         expect((await source.resolveSource(video())).direct).toBe(false);
+    });
+    it("plays in playing order through the server when the file needs it", async () => {
+        source.setPlaysFromServer(true);
+        server.ordered = async () => "/tg/server.f1";
+        expect(await source.resolveSource(video())).toEqual({ status: "play", direct: false, url: "/tg/server.f1" });
+        server.ordered = async () => { throw new Error("no"); };
+        expect(await source.serverSource(video())).toEqual({ status: "play", direct: false });
+    });
+    it("downloads any of the person's own files from Telegram, whatever their kind", async () => {
+        signedIn();
+        const item = { id: "f1", name: "film.mkv", file_path: "/Home" };
+        expect(await source.resolveDownload(item)).toEqual({ from: "telegram" });
+        for (const other of [{ is_cloud: true }, { is_vault: true }, { file_path: "/Vault" }, { file_path: "/Telegram Inbox" }, { type: "folder" }, { id: undefined }])
+            expect(await source.resolveDownload({ ...item, ...other })).toEqual({ from: "server" });
+        source.setPlaysFromServer(true);
+        expect(await source.resolveDownload(item)).toEqual({ from: "server" });
+    });
+    it("asks before a download uses the server", async () => {
+        const item = { id: "f1", name: "a.zip", file_path: "/Home" };
+        expect(await source.resolveDownload(item)).toEqual({ ask: true, signIn: true });
+        signedIn();
+        telegram.open = async () => { throw new Error("broken"); };
+        expect(await source.resolveDownload(item)).toEqual({ ask: true, signIn: false, error: "broken" });
+        telegram.open = async () => { throw Object.assign(new Error("shared"), { notDirect: true }); };
+        expect(await source.resolveDownload(item)).toEqual({ from: "server" });
     });
 });

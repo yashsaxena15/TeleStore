@@ -9,6 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ArrowUpDown, ArrowUp, ArrowDown, CloudDownload, Pause, Play, X, ChevronUp, ArrowRight, Magnet, FolderArchive } from "lucide-react";
 import { groupRemoteTransfers } from "./transferGrouping";
 import { activitySummary } from "./transferRows";
+import { SourceBadge } from "@/features/telegram/SourceBadge";
 
 const ACTIVE_STATUSES = ["uploading", "downloading", "uploading_tg", "paused", "queued", "paused_quota", "discovering"];
 const formatSpeed = (bytesPerSec) => (bytesPerSec > 0 ? `${formatBytes(bytesPerSec)}/s` : "");
@@ -45,6 +46,7 @@ const TransferItem = ({ item, actions }) => {
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-xs font-medium truncate" title={name}>{name}</span>
             {badge && <span className={cn("text-[9.5px] px-1.5 py-px rounded font-semibold shrink-0", toneClass)}>{badge}</span>}
+            {item.type === "download" && item.direct !== undefined && <SourceBadge short direct={item.direct} className="bg-muted text-muted-foreground"/>}
             {isRemote && item.peer_count > 0 && <span className="text-[9.5px] px-1.5 py-px rounded font-semibold bg-warning/15 text-warning shrink-0">{item.peer_count} peers</span>}
           </div>
           {isRemote && item.phase && <div className={cn("text-[10.5px] truncate", tone === "warning" ? "text-warning font-medium" : tone === "info" ? "text-info font-medium" : "text-muted-foreground")}>{item.phase}</div>}
@@ -67,7 +69,7 @@ const TransferItem = ({ item, actions }) => {
       <Progress value={item.progress} className={cn("h-1 mt-2", barClass)}/>
       <div className="flex justify-between gap-2 text-[10.5px] text-muted-foreground font-mono mt-1">
         <span className="truncate">{Math.round(item.progress || 0)}%{total > 0 ? ` · ${formatBytes(transferred)} of ${formatBytes(total)}` : transferred > 0 ? ` · ${formatBytes(transferred)}` : ""}</span>
-        <span className="shrink-0">{isTransferring && item.speed ? formatSpeed(item.speed) : isPausedQuota ? "Quota reached (24h)" : isDiscovering ? "Scanning…" : item.status}</span>
+        <span className="shrink-0">{isTransferring && item.speed ? formatSpeed(item.speed) : isPausedQuota ? "Quota reached (24h)" : isDiscovering ? "Scanning…" : item.asking ? "needs your answer" : item.status}</span>
       </div>
     </div>);
 };

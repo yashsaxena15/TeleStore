@@ -10,8 +10,9 @@ import { SettingsPanel } from "@/features/settings/SettingsUi";
 import { api } from "@/lib/api";
 import { formatBytes } from "@/lib/utils";
 import { friendly } from "./telegramClient";
-import { openFile, readRange, uploadFile } from "./telegramFiles";
-import { canStream, download, serveStreams, streamUrl } from "./telegramStream";
+import { readRange } from "./blockReader";
+import { openFile, serveTelegram, uploadFile } from "./telegramFiles";
+import { canStream, saveToDisk, streamUrl } from "./telegramStream";
 import { TelegramPanel, useTelegram } from "./TelegramPanel";
 
 const speed = (bytes, ms) => `${formatBytes(bytes)} in ${(ms / 1000).toFixed(1)} s (${formatBytes(bytes / Math.max(ms / 1000, 0.001))}/s)`;
@@ -69,7 +70,7 @@ const Tests = () => {
         {files.map((f) => (<li key={f.id} className="flex items-center gap-2 text-sm min-w-0">
             <span className="truncate flex-1">{f.file_name} <span className="text-muted-foreground">{formatBytes(f.file_size)}</span></span>
             {f.file_type === "video" && <Button size="sm" variant="outline" onClick={() => setPlaying(f.id)}>Play</Button>}
-            <Button size="sm" variant="outline" onClick={() => download(f.id).catch((err) => setStatus(`Failed: ${friendly(err)}`))}>Download</Button>
+            <Button size="sm" variant="outline" onClick={() => run((signal) => saveToDisk(f.id, { signal, onProgress: (done, total) => setStatus(`Saving ${f.file_name}: ${Math.floor((done / total) * 100)}%`) }))}>Download</Button>
             <Button size="sm" variant="ghost" disabled={!!job} onClick={() => measure(f)}>Speed</Button>
           </li>))}
       </ul>
@@ -78,7 +79,7 @@ const Tests = () => {
 
 const TelegramTrial = () => {
     const { status } = useTelegram();
-    useEffect(serveStreams, []);
+    useEffect(serveTelegram, []);
     return (<AuthWrapper>
       <div className="flex-1 min-h-0 overflow-y-auto bg-background text-foreground select-text">
         <div className="max-w-3xl mx-auto p-4 sm:p-6 grid gap-4">

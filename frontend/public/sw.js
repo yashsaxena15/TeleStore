@@ -68,8 +68,14 @@ function fileHeaders(file, download) {
 /** Asks one page something and waits for its one answer. */
 const ask = (page, message, ms) => new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel();
-    const timer = setTimeout(() => { port1.close(); resolve(null); }, ms);
-    port1.onmessage = (event) => { clearTimeout(timer); resolve({ answer: event.data, port: port1 }); };
+    const giveUp = () => { port1.close(); resolve(null); };
+    let timer = setTimeout(giveUp, ms);
+    port1.onmessage = (event) => {
+        clearTimeout(timer);
+        // It's there and working on it (Telegram may make it wait first)
+        if (event.data.wait) timer = setTimeout(giveUp, 180_000);
+        else resolve({ answer: event.data, port: port1 });
+    };
     page.postMessage(message, [port2]);
 });
 
@@ -79,7 +85,7 @@ async function fromTelegram(event, url) {
     pages.sort((a, b) => (b.id === event.clientId) - (a.id === event.clientId)); // the page that asks, first
     let reply = null;
     for (const page of pages) {
-        reply = await ask(page, { type: "tg-open", fileId }, 30_000);
+        reply = await ask(page, { type: "tg-open", v: 2, fileId, download: url.searchParams.get("download") }, 30_000);
         if (reply?.answer.file || reply?.answer.error) break;
         reply?.port.close();
         reply = null;
@@ -101,12 +107,17 @@ async function fromTelegram(event, url) {
     if (range) headers["Content-Range"] = `bytes ${start}-${end}/${file.size}`;
 
     let waiting = null;
-    port.onmessage = ({ data }) => { waiting?.(data); waiting = null; };
+    let ended = null; // an error that came while nothing was asked for
+    port.onmessage = ({ data }) => {
+        if (waiting) waiting(data);
+        else if (data.error) ended = data;
+        waiting = null;
+    };
     port.postMessage({ type: "read", start, end });
     const body = new ReadableStream({
         // One piece per ask: a paused video or a slow disk stops the reading
         async pull(controller) {
-            const got = await new Promise((resolve) => { waiting = resolve; port.postMessage({ type: "next" }); });
+            const got = ended ?? await new Promise((resolve) => { waiting = resolve; port.postMessage({ type: "next" }); });
             if (got.bytes) return controller.enqueue(new Uint8Array(got.bytes));
             port.close();
             if (got.error) controller.error(new Error(got.error)); // the download fails instead of ending short

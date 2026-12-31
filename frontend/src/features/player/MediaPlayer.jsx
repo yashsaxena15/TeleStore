@@ -11,7 +11,7 @@ import { ALL_QUALITIES, formatTime, getFileExtension } from "./playerFormat";
 import { usePlayerKeyboard } from "./hooks/usePlayerKeyboard";
 import { PlayerControlsBar } from "./theater/PlayerControlsBar";
 import { canAddToPlaylist, requestAddToPlaylist } from "@/features/playlists/playlists";
-import { readFailure } from "@/features/telegram/mediaSource";
+import { readFailure } from "@/features/telegram/readStatus";
 import { stopWhenGone, useStuckWatch } from "@/features/telegram/useMediaSource";
 import { SourceBadge } from "@/features/telegram/SourceBadge";
 import { PlayerSettingsSheet } from "./theater/PlayerSettingsSheet";
@@ -515,10 +515,10 @@ export const MediaPlayer = ({
             onDownload();
         }
         else {
-            downloadManager.addDownload(mediaUrl, fileName);
+            downloadManager.addDownload(serverUrl, fileName, fileItem);
             toast.success(`Download started: ${fileName}`);
         }
-    }, [onDownload, mediaUrl, fileName]);
+    }, [onDownload, serverUrl, fileItem, fileName]);
     // Timeline Scrubbing Handlers
     const handleTimelinePointerDown = (e) => {
         e.preventDefault();

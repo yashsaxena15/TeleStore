@@ -17,9 +17,9 @@ export const TelegramSection = () => {
     };
     return (<div className="grid gap-4">
     <Suspense fallback={<Loader2 className="w-4 h-4 animate-spin text-muted-foreground" aria-label="Loading"/>}><TelegramPanel onSignedIn={() => setFrom("telegram")}/></Suspense>
-    <SettingsPanel icon={Play} title="Playing videos and music" description="On this browser, for MP4 and WebM videos and music. If Telegram can't be used, you're asked first.">
-      <div><Segmented label="Play videos and music" value={from} options={PLACES} onChange={choose}/></div>
-      <p className="text-xs text-muted-foreground">MKV and other videos the browser can't play itself, the Private Vault, the Telegram Inbox and shared files use the server. So do uploads and downloads, for now.</p>
+    <SettingsPanel icon={Play} title="Playing and downloading" description="On this browser. If Telegram can't be used, you're asked before the server is.">
+      <div><Segmented label="Play and download" value={from} options={PLACES} onChange={choose}/></div>
+      <p className="text-xs text-muted-foreground">Your own files download straight from Telegram, and MP4 and WebM videos and music play from it. The server is still used for playing MKV and other videos the browser can't play itself, for the Private Vault, the Telegram Inbox, shared and Google Drive files, folders downloaded as ZIP, and uploads.</p>
     </SettingsPanel>
   </div>);
 };

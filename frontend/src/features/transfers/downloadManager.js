@@ -1,11 +1,15 @@
 import { downloadFile } from '@/lib/utils';
 import logger from '@/lib/logger';
+import { isInChannel } from '@/features/telegram/mediaSource';
+import { askDownloadSource, chooseDownloadSource } from '@/features/telegram/downloadSource';
+import { saveToDisk } from '@/features/telegram/telegramStream';
 import { smoothSpeed } from './speed';
 export class DownloadManager {
     downloads = new Map();
     queue = [];
     activeDownloads = new Set();
     maxConcurrentDownloads = 3;
+    controls = new Map(); // downloads straight from Telegram: { pause, resume } while they run
     listeners = [];
     constructor() {
         // Load any persisted downloads
@@ -27,8 +31,9 @@ export class DownloadManager {
         // Persist to storage
         this.saveToStorage();
     }
-    // Add a download to the queue
-    addDownload(url, filename) {
+    // Add a download to the queue. `item` is the file it's for: the person's own files come straight
+    // from Telegram, the rest (and files without one, like folder ZIPs) from `url` on the server.
+    addDownload(url, filename, item) {
         const id = this.generateId();
         const download = {
             id,
@@ -37,6 +42,9 @@ export class DownloadManager {
             status: 'queued',
             progress: 0
         };
+        // Not the copy saved offline: that one is already on this device
+        if (isInChannel(item) && !url.startsWith('blob:'))
+            download.item = { id: item.id, name: filename, file_path: item.file_path };
         this.downloads.set(id, download);
         this.queue.push(id);
         this.processQueue();
@@ -51,7 +59,12 @@ export class DownloadManager {
             return;
         if (download.status === 'downloading') {
             download.status = 'paused';
-            if (download.cancellationToken) {
+            download.speed = 0;
+            download.eta = undefined;
+            const controls = this.controls.get(id);
+            if (controls)
+                controls.pause();
+            else if (download.cancellationToken) {
                 download.cancellationToken.abort();
             }
             this.activeDownloads.delete(id);
@@ -69,6 +82,15 @@ export class DownloadManager {
         const download = this.downloads.get(id);
         if (!download || download.status !== 'paused')
             return;
+        const controls = this.controls.get(id);
+        if (controls) {
+            // Goes on where it stopped
+            download.status = 'downloading';
+            this.activeDownloads.add(id);
+            controls.resume();
+            this.notifyListeners();
+            return;
+        }
         download.status = 'queued';
         download.error = undefined;
         if (!this.queue.includes(id)) {
@@ -143,6 +165,76 @@ export class DownloadManager {
             this.executeDownload(id);
         }
     }
+    /** Saves a download straight from Telegram. Returns true when it's done (or was stopped), false
+     *  when it's to come from the server. */
+    async downloadFromTelegram(download) {
+        const { id, item, cancellationToken: { signal } } = download;
+        const asking = (on) => {
+            download.asking = on || undefined;
+            this.notifyListeners();
+        };
+        const serverForWaiting = () => {
+            // Said once for everything that's still waiting
+            this.downloads.forEach((other) => {
+                if (other === download || other.status === 'queued') other.server = true;
+            });
+        };
+        const stop = () => {
+            if (download.status === 'downloading') download.status = 'paused'; // resuming asks again
+            return true;
+        };
+        for (;;) {
+            const source = await chooseDownloadSource(item, { onAsk: asking });
+            if (signal.aborted) return true;
+            if (!source) return stop();
+            if (source.chosen) serverForWaiting();
+            download.direct = source.from === 'telegram';
+            if (!download.direct) return false;
+            let shownAt = Date.now();
+            let shownBytes = 0;
+            Object.assign(download, { progress: 0, downloaded: 0 });
+            this.notifyListeners();
+            try {
+                await saveToDisk(item.id, {
+                    signal,
+                    onControls: (controls) => this.controls.set(id, controls),
+                    onProgress: (done, total) => {
+                        download.size = total;
+                        const seconds = (Date.now() - shownAt) / 1000;
+                        if (seconds < 0.5 || download.status !== 'downloading') return;
+                        download.speed = smoothSpeed(download.speed, (done - shownBytes) / seconds, seconds);
+                        shownAt = Date.now();
+                        shownBytes = done;
+                        Object.assign(download, {
+                            downloaded: done, progress: Math.floor((done / total) * 100),
+                            eta: download.speed > 0 ? (total - done) / download.speed : undefined,
+                        });
+                        this.notifyListeners();
+                    },
+                });
+                Object.assign(download, { status: 'completed', progress: 100, downloaded: download.size, endTime: new Date() });
+                return true;
+            }
+            catch (error) {
+                if (signal.aborted) return true; // paused or cancelled, and maybe already started again
+                if (error?.name === 'AbortError') throw error; // stopped in the browser's own downloads
+                this.controls.delete(id);
+                asking(true);
+                const answer = await askDownloadSource({ name: item.name, error: error?.message || String(error) });
+                asking(false);
+                if (signal.aborted) return true;
+                if (!answer) return stop();
+                if (answer === 'server') {
+                    serverForWaiting();
+                    download.direct = false;
+                    return false;
+                }
+            }
+            finally {
+                this.controls.delete(id);
+            }
+        }
+    }
     // Execute a download
     async executeDownload(id) {
         const download = this.downloads.get(id);
@@ -158,6 +250,11 @@ export class DownloadManager {
             // Create cancellation token for this download
             const cancellationToken = new AbortController();
             download.cancellationToken = cancellationToken;
+            if (download.item && !download.server && await this.downloadFromTelegram(download)) {
+                logger.info('[DownloadManager] Straight from Telegram: ended', { id, status: download.status });
+                return;
+            }
+            if (download.item) download.direct = false;
             // Download with progress tracking
             const filePath = await downloadFile(download.url, download.filename, (progress, details) => {
                 // Check if download was cancelled
@@ -357,6 +454,7 @@ export class DownloadManager {
                         download.endTime = new Date(download.endTime);
                     // filePath is preserved as-is (string)
                     this.downloads.set(download.id, download);
+                    delete download.asking;
                     // Re-queue incomplete downloads
                     if (download.status === 'queued' || download.status === 'downloading') {
                         download.status = 'queued'; // Reset in-progress downloads to queued

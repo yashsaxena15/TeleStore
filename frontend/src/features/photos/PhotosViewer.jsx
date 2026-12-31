@@ -475,7 +475,7 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
           </ZoomPan>)}
         {!isVideo && !loaded && <SlowLoadingLine key={current.id}/>}
         {isVideo && shown && source.status !== "ask" && (<div className="absolute top-20 inset-x-0 grid justify-items-center pointer-events-none">
-            {source.status === "preparing" ? <span role="status" className="text-xs text-white/80">Opening from Telegram…</span> : !source.url.startsWith("blob:") && <SourceBadge direct={source.direct} className="bg-black/60 text-white/80"/>}
+            {source.status === "preparing" ? <span role="status" className="text-xs text-white/80">Opening…</span> : !source.url.startsWith("blob:") && <SourceBadge direct={source.direct} className="bg-black/60 text-white/80"/>}
           </div>)}
       </div>
       {source.status === "ask" && <SourceDialog source={source} name={current.name} onClose={onClose}/>}
