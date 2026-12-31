@@ -28,6 +28,7 @@ import {
 } from "./timeline";
 import { usePhotosView } from "./photoView";
 import { downloadItem, mediaUrl } from "./media";
+import { wholeAddress } from "@/features/telegram/useWholeFile";
 import { PhotosMenu } from "./PhotosMenu";
 import { PhotosViewer, AddToDialog } from "./PhotosViewer";
 import { PhotoEditor } from "./PhotoEditor";
@@ -452,7 +453,10 @@ export const PhotosPage = () => {
         const list = selectedItems();
         if (navigator.canShare && list.length <= 10) {
             try {
-                const files = await Promise.all(list.map(async (i) => { const b = await (await fetch(mediaUrl(i))).blob(); return new File([b], i.name, { type: b.type }); }));
+                const addresses = [];
+                for (const i of list) addresses.push(await wholeAddress(i, mediaUrl(i)));
+                if (addresses.includes(null)) return; // the question was closed
+                const files = await Promise.all(list.map(async (i, n) => { const b = await (await fetch(addresses[n])).blob(); return new File([b], i.name, { type: b.type }); }));
                 if (navigator.canShare({ files })) { await navigator.share({ files }); clearSelection(); return; }
             } catch (e) { if (e?.name === "AbortError") return; }
         }

@@ -18,7 +18,7 @@ export class TransferManager {
         downloadManager.clearCompleted();
     }
     hasActiveTransfers() {
-        const hasUploading = uploadManager.getUploads().some(u => u.status === 'uploading');
+        const hasUploading = uploadManager.getUploads().some(u => u.status === 'uploading' || (u.status === 'paused' && u.direct));
         const hasDownloading = downloadManager.getDownloads().some(d => d.status === 'downloading' || (d.status === 'paused' && d.direct));
         return hasUploading || hasDownloading;
     }

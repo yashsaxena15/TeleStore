@@ -55,11 +55,11 @@ async function* whileWanted(signal, read) {
 
 /**
  * Bytes start..end (both included) of a file as it's stored, in order. `background` is for
- * downloads: they let what's being watched go first and aren't remembered.
+ * downloads: they let what's being watched go first and aren't remembered (`keep`).
  */
-export function readRange(file, start, end, { signal, background = false, ahead = background ? 6 : growing } = {}) {
+export function readRange(file, start, end, { signal, background = false, keep = !background, ahead = background ? 6 : growing } = {}) {
     const rank = background ? 0 : ++reads; // the newest place in a video first
-    return whileWanted(signal, (stop) => inOrder(blocksFor(file.parts, start, end), (block) => readBlock(file, block, { signal: stop, rank, keep: !background }), ahead));
+    return whileWanted(signal, (stop) => inOrder(blocksFor(file.parts, start, end), (block) => readBlock(file, block, { signal: stop, rank, keep }), ahead));
 }
 
 async function readAll(file, start, end, signal) {

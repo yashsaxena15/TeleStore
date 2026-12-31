@@ -24,7 +24,8 @@ async function readMedia(tg, part) {
     if (!media?.location) throw new Error("This file's message is missing from your Telegram channel.");
     const location = typeof media.location === "function" ? media.location() : media.location;
     if (ArrayBuffer.isView(location)) throw new Error("This file can't be read from Telegram.");
-    return { location, dcId: media.dcId, mime: media.mimeType };
+    // A photo sent as a photo (not as a file) is Telegram's own smaller copy
+    return { location, dcId: media.dcId, mime: media.type === "photo" ? "image/jpeg" : media.mimeType, size: media.type === "photo" ? media.fileSize : undefined };
 }
 
 /** Lets this page's players and downloads read from Telegram. */
@@ -45,11 +46,16 @@ export async function openFile(fileId) {
     });
     if (found.parts.some((part) => part.chat_id !== channel)) throw notDirect("This file isn't kept in your storage channel.");
     const media = await readMedia(tg, found.parts[0]);
-    const file = { id: fileId, name: found.name, size: found.size, mime: mediaType(found.name, media.mime), parts: found.parts, media: [Promise.resolve(media)] };
+    const size = (found.parts.length === 1 && media.size) || found.size;
+    const parts = size === found.size ? found.parts : [{ ...found.parts[0], size }];
+    const file = { id: fileId, name: found.name, size, mime: mediaType(found.name, media.mime), parts, media: [Promise.resolve(media)] };
     file.fetchBlock = (block, options) => fetchBlock(file, block, options);
     files.set(fileId, file);
     return file;
 }
+
+/** Signed in, and the storage channel known: files can be sent. */
+export const reachChannel = async () => { await requireTelegram(); };
 
 /** Seconds Telegram asks this account to wait, or 0 when `error` is something else. */
 const waitAsked = (error) => (/^FLOOD_(PREMIUM_)?WAIT/.test(errorCode(error)) ? Math.max(1, Number(error.seconds) || 0) : 0);
@@ -92,54 +98,87 @@ async function fetchBlock(file, block, { signal, rank }) {
 
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-// The parts are in Telegram: keep asking the server to save them through a dropped connection
-async function save(body) {
+// The parts are in Telegram: keep asking the server to save them through a dropped connection.
+// `again`: an earlier call may have got through with only its answer lost.
+async function save(body, again = false) {
     for (let attempt = 0; ; attempt++) {
         try {
             return (await request("/direct/complete", { method: "POST", body, timeout: 60_000, fallback: "Couldn't save the file" })).file;
         }
         catch (error) {
             const refused = error?.status >= 400 && error.status < 500 && error.status !== 429;
-            // An earlier try got through and only its answer was lost
-            if (error?.status === 409 && attempt > 0) return { file_name: body.filename, file_path: body.path };
+            if (error?.status === 409 && (again || attempt > 0)) return { file_name: body.filename, file_path: body.path };
             if (refused || attempt >= 4) throw Object.assign(error, { refused });
             await wait(2000 * (attempt + 1));
         }
     }
 }
 
-/** Sends a File straight to the storage channel and saves it in TeleStore at `path`. */
-export async function uploadFile(file, path, { signal, onProgress } = {}) {
+/** `file`'s bytes as they're asked for; none while `gate()` is a promise (paused). */
+function pausable(file, gate) {
+    const reader = file.stream().getReader();
+    return new ReadableStream({
+        async pull(controller) {
+            await gate?.();
+            const { value, done } = await reader.read().catch(() => {
+                throw new Error("This file can't be read any more. It may have been moved or changed.");
+            });
+            if (done) controller.close();
+            else controller.enqueue(value);
+        },
+        cancel: (reason) => reader.cancel(reason),
+    }, { highWaterMark: 0 });
+}
+
+/**
+ * Sends a File straight to the storage channel and saves it in TeleStore at `path`.
+ * `gate()` gives a promise while it's paused; `preview` is a small JPEG for it; `onSaving()` is called
+ * once all of it is in Telegram and it can't be stopped any more.
+ * An error with `serverSaid` came from TeleStore, not Telegram (sending it another way won't help);
+ * with `finish` everything is in Telegram and only saving is left: call that instead of sending again.
+ */
+export async function uploadFile(file, path, { signal, onProgress, onSaving, gate, preview } = {}) {
     const { tg } = await requireTelegram();
-    const plan = await request("/direct/prepare", { method: "POST", body: { path, filename: file.name, filesize: file.size }, fallback: "Couldn't start the upload" });
+    const plan = await request("/direct/prepare", { method: "POST", body: { path, filename: file.name, filesize: file.size }, fallback: "Couldn't start the upload" })
+        .catch((error) => { throw Object.assign(error, { serverSaid: error?.status >= 400 && error.status < 500 }); });
     const sent = [];
     const takeBack = () => (sent.length ? tg.deleteMessagesById(plan.chat_id, sent.map((p) => p.message_id)).catch(() => { }) : null);
     try {
         for (const part of plan.parts) {
             signal?.throwIfAborted();
             const uploaded = await tg.uploadFile({
-                file: file.slice(part.start, part.start + part.length),
+                file: pausable(file.slice(part.start, part.start + part.length), gate),
+                fileSize: part.length,
                 fileName: part.file_name,
                 fileMime: file.type || "application/octet-stream",
                 abortSignal: signal,
                 progressCallback: (done) => onProgress?.(part.start + done, file.size),
             });
+            await gate?.();
             signal?.throwIfAborted();
-            const message = await tg.sendMedia(plan.chat_id, InputMedia.document(uploaded, { fileName: part.file_name }), { caption: part.caption });
+            const thumb = plan.parts.length === 1 && preview ? preview : undefined;
+            const message = await tg.sendMedia(plan.chat_id, InputMedia.document(uploaded, { fileName: part.file_name, thumb }), { caption: part.caption });
             sent.push({ part_index: part.part_index, message_id: message.id });
         }
+        signal?.throwIfAborted();
+        onSaving?.();
     }
     catch (error) {
         await takeBack(); // half a file is no use in the channel
         await noteFailure(error);
-        throw error;
+        throw /^FILE_PARTS?_/.test(errorCode(error)) ? new Error("Telegram no longer has the beginning of this upload (it was paused for too long). Send it again.") : error;
     }
-    try {
-        return await save({ path: plan.path, filename: plan.file_name, filesize: file.size, parts: sent });
-    }
-    catch (error) {
-        // Only when the server clearly said no: otherwise it may have saved the file already
-        if (error.refused) await takeBack();
-        throw error;
-    }
+    const body = { path: plan.path, filename: plan.file_name, filesize: file.size, parts: sent };
+    const finish = async (again) => {
+        try {
+            return await save(body, again);
+        }
+        catch (error) {
+            // Only when the server clearly said no: otherwise it may have saved the file already
+            if (error.refused) await takeBack();
+            else error.finish = () => finish(true);
+            throw Object.assign(error, { serverSaid: true });
+        }
+    };
+    return finish(false);
 }

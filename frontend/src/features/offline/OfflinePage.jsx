@@ -145,7 +145,7 @@ export const OfflinePage = ({ onShowInFolder }) => {
 
       <Suspense fallback={null}>
         {imageViewer && <ImageViewer images={imageViewer.images} initialIndex={imageViewer.initialIndex} onClose={() => setImageViewer(null)}/>}
-        {documentReader && <DocumentReaderModal url={documentReader.url} fileName={documentReader.fileName} fileExtension={documentReader.extension} onClose={() => setDocumentReader(null)}/>}
+        {documentReader && <DocumentReaderModal url={documentReader.url} fileName={documentReader.fileName} fileExtension={documentReader.extension} item={documentReader.item} onClose={() => setDocumentReader(null)}/>}
       </Suspense>
     </div>);
 };

@@ -11,6 +11,8 @@ import { uploadManager } from "@/features/transfers/uploadManager";
 import { adjustFilter, ASPECTS, centredCrop, cropPixels, dragCorner, editedName, FULL, moveCrop } from "./edits";
 import { PHOTOS_FOLDER } from "./timeline";
 import { mediaUrl } from "./media";
+import { SourceDialog } from "@/features/telegram/SourceDialog";
+import { isPicture, useWholeFile } from "@/features/telegram/useWholeFile";
 
 /** The photo turned by quarter turns, drawn on a canvas. */
 function rotated(img, turns) {
@@ -66,14 +68,17 @@ export const PhotoEditor = ({ item, onClose }) => {
     const [adjust, setAdjust] = useState({ brightness: 0, contrast: 0, saturation: 0 });
     const [saving, setSaving] = useState(false);
     const [preview, setPreview] = useState(null);
+    const source = useWholeFile(isPicture(item.name) ? item : null, mediaUrl(item));
 
     useEffect(() => {
+        if (!source.url) return undefined;
         const image = new Image();
         image.crossOrigin = "anonymous";
         image.onload = () => setImg(image);
         image.onerror = () => setFailed(true);
-        image.src = mediaUrl(item);
-    }, [item]);
+        image.src = source.url;
+        return () => { image.onload = null; image.onerror = null; };
+    }, [source.url]);
     // The turned photo, shown as an image under the crop frame
     useEffect(() => {
         if (!img) return;
@@ -113,6 +118,8 @@ export const PhotoEditor = ({ item, onClose }) => {
             toast.error("This browser won't let the editor save this photo. Edit it in the TeleStore app.");
         }
     };
+
+    if (source.status === "ask") return <SourceDialog action="open" source={source} name={item.name} onClose={() => onClose(false)}/>;
 
     return (<div className="gphotos dark fixed inset-0 z-[60] bg-black text-white flex flex-col" role="dialog" aria-label={`Edit ${item.name}`}>
       <div className="flex items-center gap-2 px-2 py-2">

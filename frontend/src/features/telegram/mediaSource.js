@@ -1,5 +1,5 @@
-// Where a video or a song plays from, and where files are downloaded from: straight from Telegram,
-// or through the server.
+// Where files play, open, download from and upload to: straight from (or to) Telegram, or through
+// the server.
 // The rule: never the server without the person knowing. When Telegram can't be used they are asked;
 // kinds that can't come straight from Telegram yet use the server, and the player or Transfers says so.
 import { hasSavedLogins } from "./telegramLogins";
@@ -44,29 +44,34 @@ async function workerReady() {
     return true;
 }
 
-/** Finds a file in Telegram: { direct: true }, { direct: false } (only the server has it, or the
+// Only a site that's set up with its service worker offers Telegram (not a plain http:// address)
+const isSetUp = async () => Boolean(await navigator.serviceWorker?.getRegistration());
+
+/** Tries `reach(telegramFiles)`: { direct: true }, { direct: false } (only the server can, or the
  *  server was chosen), or { ask: true, signIn, error }. */
-async function lookInTelegram(fileId, patience) {
+async function tryTelegram(reach, patience, ready = isSetUp) {
     if (serverForNow || playsFromServer()) return { direct: false };
     try {
-        if (!(await workerReady())) return { direct: false };
+        if (!(await ready())) return { direct: false };
         if (!hasSavedLogins()) return { ask: true, signIn: true };
-        const [{ openFile, serveTelegram }, { getState, friendly }] = await Promise.all([import("./telegramFiles"), import("./telegramClient")]);
+        const [files, { getState, friendly }] = await Promise.all([import("./telegramFiles"), import("./telegramClient")]);
         try {
-            await within(patience, openFile(fileId), "Telegram didn't answer. It may be blocked on this network.");
+            await within(patience, reach(files), "Telegram didn't answer. It may be blocked on this network.");
         }
         catch (error) {
             if (error.notDirect || getState().status === "unlinked") return { direct: false };
             const signIn = getState().status === "signedOut";
             return { ask: true, signIn, error: signIn ? getState().error : friendly(error) };
         }
-        serveTelegram();
+        files.serveTelegram();
         return { direct: true };
     }
     catch (error) {
         return { ask: true, signIn: false, error: error.message };
     }
 }
+/** For players and downloads, which get the bytes through the service worker. */
+const lookInTelegram = (fileId, patience) => tryTelegram((files) => files.openFile(fileId), patience, workerReady);
 
 /** Playing [media] through the server; `url` is set when it needs another address than its own. */
 export async function serverSource(media) {
@@ -94,5 +99,19 @@ export async function resolveSource(media, { patience = 15_000 } = {}) {
 export async function resolveDownload(item, { patience = 15_000 } = {}) {
     if (!isInChannel(item) || window.__TAURI__) return { from: "server" };
     const found = await lookInTelegram(item.id, patience);
+    return found.ask ? found : { from: found.direct ? "telegram" : "server" };
+}
+
+/** Where to open [item] (a photo or a document, read whole by this page) from; the same answers as resolveDownload. */
+export async function resolveWhole(item, { patience = 15_000 } = {}) {
+    if (!isInChannel(item) || window.__TAURI__) return { from: "server" };
+    const found = await tryTelegram((files) => files.openFile(item.id), patience);
+    return found.ask ? found : { from: found.direct ? "telegram" : "server" };
+}
+
+/** Where a new file for the folder `path` is sent; the same answers as resolveDownload. */
+export async function resolveUpload(path, { patience = 20_000 } = {}) {
+    if (NOT_THERE.test(path || "") || window.__TAURI__) return { from: "server" };
+    const found = await tryTelegram((files) => files.reachChannel(), patience);
     return found.ask ? found : { from: found.direct ? "telegram" : "server" };
 }

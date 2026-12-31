@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { canBeDirect, resolveSource, serverSource, setPlaysFromServer, serverUntilReload } from "./mediaSource";
-import { clearFailure, limitedLately, readFailure, stillArriving } from "./readStatus";
+import { clearFailure, readFailure, stillArriving, stuckReason } from "./readStatus";
 
 const NONE = { key: null };
 
@@ -51,10 +51,6 @@ export function useMediaSource(media) {
 const FAILED_MS = 5_000; // a read failed and playing stands still
 const SILENT_MS = 25_000; // nothing failed, but nothing comes either
 const SLOW_MS = 60_000; // something comes, but not enough to play
-
-export const stuckReason = () => (limitedLately()
-    ? "Telegram is limiting your account's download speed right now. Accounts without Telegram Premium have to wait between bursts."
-    : "This stood still for too long. The connection to Telegram may be slow right now.");
 
 /**
  * Calls `onStuck(reason)` when something straight from Telegram stands still for too long. Browsers

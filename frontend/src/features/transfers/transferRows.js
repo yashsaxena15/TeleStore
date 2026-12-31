@@ -67,7 +67,7 @@ export function formatEta(seconds) {
 export function kindLabel(item) {
     if (item.isGroup) return item.group_type === "torrent" ? "Torrent" : item.group_type === "file" ? "Multi-part leech" : item.group_type === "instagram" ? "Instagram" : item.group_type === "media" ? "Playlist" : "Folder leech";
     if (item.type === "remote") return { magnet: "Magnet", torrent_file: "Torrent", instagram: "Instagram", media: "Video download" }[item.source_type] || "Cloud leech";
-    if (item.type === "upload") return "Upload";
+    if (item.type === "upload") return item.direct === undefined ? "Upload" : item.direct ? "Upload, direct to Telegram" : "Upload, through server";
     return item.direct === undefined ? "Download" : item.direct ? "Download, direct from Telegram" : "Download, through server";
 }
 

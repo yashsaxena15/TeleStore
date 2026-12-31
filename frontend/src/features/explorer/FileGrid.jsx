@@ -799,7 +799,7 @@ isLoading, cutItem, cutItems = [], hasClipboard, isClipboardPasted, onFileUpload
       {imageViewer && (<ImageViewer imageUrl={imageViewer.imageUrl} fileName={imageViewer.fileName} images={imageViewer.images} initialIndex={imageViewer.initialIndex} onClose={() => setImageViewer(null)}/>)}
 
       {/* Universal Document & E-Book Reader Modal */}
-      {documentReader && (<DocumentReaderModal url={documentReader.url} fileName={documentReader.fileName} fileExtension={documentReader.extension} onClose={() => setDocumentReader(null)}/>)}
+      {documentReader && (<DocumentReaderModal url={documentReader.url} fileName={documentReader.fileName} fileExtension={documentReader.extension} item={documentReader.item} onClose={() => setDocumentReader(null)}/>)}
 
       {/* Archive Inspector Dialog */}
       {archiveInspect && (<ArchiveInspectDialog isOpen={Boolean(archiveInspect)} onClose={() => setArchiveInspect(null)} fileId={archiveInspect.fileId} fileName={archiveInspect.fileName} currentPath={currentApiPath || (currentPath ? `/${currentPath.join('/')}` : "/Home")} onExtractSuccess={() => {
