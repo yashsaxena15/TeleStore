@@ -21,6 +21,7 @@ describe("signing this browser in to Telegram", () => {
     beforeEach(async () => {
         const kept = new Map([["auth_token", "t"]]);
         vi.stubGlobal("localStorage", { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) });
+        vi.stubGlobal("navigator", { userAgent: "Chrome/1 Linux" }); // Node 20 has none
         vi.stubGlobal("indexedDB", { deleteDatabase: () => { const req = {}; queueMicrotask(() => req.onsuccess()); return req; } });
         Object.assign(tg, { id: 111, inChannel: true, logOutFails: false, logOuts: 0 });
         user.telegramUserId = 111;
