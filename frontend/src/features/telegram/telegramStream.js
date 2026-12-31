@@ -1,6 +1,7 @@
 // The page's half of /tg/<file id>: the service worker (public/sw.js) asks an open page for the
 // bytes, because the page holds the Telegram connection.
 import { openFile, readRange } from "./telegramFiles";
+import { noteRead } from "./mediaSource";
 import { friendly, isReady } from "./telegramClient";
 
 const KEEP_AWAKE_MS = 10_000; // browsers stop a quiet service worker after about 30 seconds
@@ -14,6 +15,7 @@ async function answer({ fileId }, port) {
         file = await openFile(fileId);
     }
     catch (error) {
+        noteRead(fileId, friendly(error));
         port.postMessage({ error: friendly(error) });
         return;
     }
@@ -38,11 +40,15 @@ async function answer({ fileId }, port) {
                     finish();
                     return;
                 }
+                noteRead(fileId);
                 const bytes = value.slice().buffer; // its own copy, so it can be handed over whole
                 port.postMessage({ bytes }, [bytes]);
             }
             catch (error) {
-                if (!abort.signal.aborted) port.postMessage({ error: friendly(error) });
+                if (!abort.signal.aborted) {
+                    noteRead(fileId, friendly(error));
+                    port.postMessage({ error: friendly(error) });
+                }
                 finish();
             }
         }

@@ -8,6 +8,9 @@ import { Popover, PopoverContent, PopoverTrigger, } from "@/components/ui/popove
 import { downloadManager } from "@/features/transfers/downloadManager";
 import { cn } from "@/lib/utils";
 import { LikeButton } from "@/features/playlists/LikeButton";
+import { stopWhenGone, useMediaSource, useStuckWatch } from "@/features/telegram/useMediaSource";
+import { SourceDialog } from "@/features/telegram/SourceDialog";
+import { SourceBadge } from "@/features/telegram/SourceBadge";
 import { requestAddToPlaylist } from "@/features/playlists/playlists";
 function formatTime(seconds) {
     if (!seconds || isNaN(seconds) || !isFinite(seconds))
@@ -29,6 +32,12 @@ function formatFileSize(bytes) {
 }
 export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onTrackChange, onClose }) => {
     const audioRef = useRef(null);
+    const source = useMediaSource(activeTrack);
+    const resumeAt = useRef(0);
+    useEffect(() => {
+        const el = audioRef.current;
+        return () => stopWhenGone(el);
+    }, []);
     // Playback state
     const [isPlaying, setIsPlaying] = useState(true);
     const [currentTime, setCurrentTime] = useState(0);
@@ -80,8 +89,11 @@ export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onT
         setBuffered(0);
         setIsLoading(true);
         setHasError(false);
+        // Until it's settled where the song comes from there is nothing to play
+        if (!source.url) return;
+        resumeAt.current = source.position;
         if (audioRef.current) {
-            audioRef.current.src = activeTrack.url;
+            audioRef.current.src = source.url;
             audioRef.current.load();
             audioRef.current
                 .play()
@@ -92,7 +104,10 @@ export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onT
                 setIsLoading(false);
             });
         }
-    }, [activeTrack.url]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- the position only counts when a new address starts
+    }, [source.url]);
+    const failDirect = (reason) => source.failed(audioRef.current?.currentTime || resumeAt.current, reason);
+    useStuckWatch(Boolean(source.direct && isLoading), activeTrack.fileItem?.id, failDirect);
     // Next track logic
     const handleNext = useCallback(() => {
         if (playlist.length <= 1) {
@@ -188,6 +203,8 @@ export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onT
         if (!audioRef.current)
             return;
         setDuration(audioRef.current.duration || 0);
+        if (resumeAt.current) audioRef.current.currentTime = resumeAt.current;
+        resumeAt.current = 0;
         setIsLoading(false);
     };
     const handleEnded = () => {
@@ -304,6 +321,8 @@ export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onT
       </div>);
     const download = () => downloadManager.addDownload(activeTrack.url, activeTrack.name);
 
+    const badge = source.status === "play" && !source.url.startsWith("blob:") && <SourceBadge short direct={source.direct} className="ml-1.5 bg-muted text-muted-foreground"/>;
+
     const dockRow = (<div className={cn("relative flex items-center gap-2.5 w-full min-w-0", videoInDock && "hidden")}>
         {/* Cover + title (on phones, opens Now playing) */}
         <button onClick={() => setIsNowPlayingOpen(true)} className="md:pointer-events-none flex items-center gap-2.5 min-w-0 flex-1 md:flex-none md:w-52 lg:w-64 text-left" aria-label="Open now playing">
@@ -314,7 +333,7 @@ export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onT
           </span>
           <span className="min-w-0">
             <span className="block text-[13px] font-medium truncate" title={cleanTrackTitle}>{cleanTrackTitle}</span>
-            <span className="block text-[11px] text-muted-foreground truncate"><span className="font-mono">{trackExtension}</span> · track {currentIndex + 1} of {playlist.length}{activeTrack.size ? ` · ${formatFileSize(activeTrack.size)}` : ""}</span>
+            <span className="block text-[11px] text-muted-foreground truncate"><span className="font-mono">{trackExtension}</span> · track {currentIndex + 1} of {playlist.length}{activeTrack.size ? ` · ${formatFileSize(activeTrack.size)}` : ""}{badge}</span>
           </span>
         </button>
         {/* Transport */}
@@ -358,16 +377,18 @@ export const PersistentAudioPlayer = ({ activeTrack, playlist, currentIndex, onT
 
     return (<>
       <audio ref={audioRef} onTimeUpdate={handleTimeUpdate} onLoadedMetadata={handleLoadedMetadata} onEnded={handleEnded} onError={() => {
+            if (source.direct) failDirect();
             setHasError(true);
             setIsLoading(false);
         }} onWaiting={() => setIsLoading(true)} onPlaying={() => setIsLoading(false)}/>
+      {source.status === "ask" && <SourceDialog source={source} name={cleanTrackTitle} onClose={onClose}/>}
       {dock?.mediaSlot && createPortal(dockRow, dock.mediaSlot)}
       {/* Phone: full controls in a Now playing sheet */}
       <Sheet open={isNowPlayingOpen} onOpenChange={setIsNowPlayingOpen}>
         <SheetContent side="bottom" className="rounded-t-2xl px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] max-h-[88vh] overflow-y-auto">
           <SheetHeader className="text-left">
             <SheetTitle className="truncate pr-6">{cleanTrackTitle}</SheetTitle>
-            <SheetDescription className="text-xs"><span className="font-mono">{trackExtension}</span> · track {currentIndex + 1} of {playlist.length}{activeTrack.size ? ` · ${formatFileSize(activeTrack.size)}` : ""}</SheetDescription>
+            <SheetDescription className="text-xs"><span className="font-mono">{trackExtension}</span> · track {currentIndex + 1} of {playlist.length}{activeTrack.size ? ` · ${formatFileSize(activeTrack.size)}` : ""}{badge}</SheetDescription>
           </SheetHeader>
           <div className="mt-4">{seekBar}</div>
           <div className="mt-3 flex items-center justify-center gap-3">

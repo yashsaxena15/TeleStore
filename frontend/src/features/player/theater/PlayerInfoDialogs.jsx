@@ -3,7 +3,7 @@ import { Check, Copy, ExternalLink, Info, Play, Smartphone, X } from "lucide-rea
 import { toast } from "sonner";
 import { formatTime } from "../playerFormat";
 
-export const PlayerInfoDialogs = ({ activeMenu, duration, fileExt, fileName, fullMediaUrl, setActiveMenu, showControls, videoDimensions }) => (<>
+export const PlayerInfoDialogs = ({ activeMenu, duration, fileExt, fileName, fullMediaUrl, playingDirect, setActiveMenu, showControls, videoDimensions }) => (<>
     {/* ================================================================= */}
     {/* File Details / Info Modal                                         */}
     {/* ================================================================= */}
@@ -51,7 +51,7 @@ export const PlayerInfoDialogs = ({ activeMenu, duration, fileExt, fileName, ful
             <div className="flex items-center justify-between">
               <span className="text-white/50 text-xs">Streaming Mode</span>
               <span className="text-xs text-success font-medium">
-                HTTP/1.1 Range Requests
+                {playingDirect ? "Straight from Telegram" : "HTTP/1.1 Range Requests"}
               </span>
             </div>
           </div>

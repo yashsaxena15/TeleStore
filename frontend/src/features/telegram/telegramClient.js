@@ -7,6 +7,7 @@
 import { TelegramClient } from "@mtcute/web";
 import { request } from "@/lib/api";
 import authService from "@/features/auth/authService";
+import { setPlaysFromServer } from "./mediaSource";
 import { forgetLogin, rememberLogin, savedLogin, sessionName } from "./telegramLogins";
 
 let state = { status: "off" }; // off | connecting | unlinked | signedOut | qr | password | checking | ready | error
@@ -211,6 +212,7 @@ export async function signIn() {
         });
         rememberLogin(account, me.displayName); // from here on it can be reused after a dropped connection
         await finish(tg, account);
+        if (isReady()) setPlaysFromServer(false); // signing in means wanting to use it
     }
     catch (error) {
         if (abort.signal.aborted) return;
