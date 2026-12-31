@@ -20,6 +20,7 @@ import {
 import { NotificationBell } from "@/features/notifications/NotificationsPanel";
 import { NewMenu } from "./NewMenu";
 import { LIBRARY } from "./shellActions";
+import { isItemDrag } from "@/features/explorer/lib/dragStore";
 
 
 function formatStorageBytes(bytes) {
@@ -107,14 +108,9 @@ export const Sidebar = ({ selectedFilter, activeView = "files", onNavigateView, 
             e.preventDefault();
             e.stopPropagation();
             setDragOverFilter(null);
-            try {
-                const itemData = e.dataTransfer.getData("application/json");
-                if (itemData)
-                    onDrop(JSON.parse(itemData), filter);
-            }
-            catch {
-                // Not a TeleStore item (e.g. an OS file dragged over the sidebar)
-            }
+            // Only TeleStore items; files from the computer are dropped on the page or a tab
+            if (isItemDrag(e))
+                onDrop(filter);
         },
     });
 

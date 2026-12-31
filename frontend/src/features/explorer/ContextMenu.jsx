@@ -3,7 +3,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { FOLDER_COLORS } from "./lib/folderColors";
 import { useFeatures } from "@/features/settings/useFeatures";
-import { CloudOff, HardDriveDownload, ListPlus, Shield, ShieldOff, Ban, FolderOpen, Pencil, Trash2, Copy, Scissors, Clipboard, Info, Download, Share2, Eye, Star, RefreshCw, Upload, RotateCcw, Archive, Link, ShieldCheck, } from "lucide-react";
+import { AppWindow, CloudOff, HardDriveDownload, ListPlus, Shield, ShieldOff, Ban, FolderOpen, Pencil, Trash2, Copy, Scissors, Clipboard, Info, Download, Share2, Eye, Star, RefreshCw, Upload, RotateCcw, Archive, Link, ShieldCheck, } from "lucide-react";
 // Folder colour: Default plus the palette, as a row of swatches (like Google Drive)
 const ColorSwatches = ({ current, onPick, className }) => (<div role="group" aria-label="Folder colour" className={className}>
     <p className="text-xs text-muted-foreground mb-1.5">Folder colour</p>
@@ -15,7 +15,7 @@ const ColorSwatches = ({ current, onPick, className }) => (<div role="group" ari
     </div>
   </div>);
 
-export const ContextMenu = ({ x, y, onClose, onRefresh, itemType, itemName, onOpen, onCopy, onCut, onPaste, onDelete, onRename, onNewFolder, onDownload, onUploadFiles, // Destructure the new prop
+export const ContextMenu = ({ x, y, onClose, onRefresh, itemType, itemName, onOpen, onOpenInTab, onCopy, onCut, onPaste, onDelete, onRename, onNewFolder, onDownload, onUploadFiles, // Destructure the new prop
 onUploadFolder, // Destructure the new prop
 isClipboardPasted, // Destructure the new prop
 hasClipboard, // Destructure the new prop
@@ -83,6 +83,10 @@ onProperties, onInspectArchive, onExtractArchive, onCompress, isArchive = false,
                 break;
             case "open":
                 onOpen?.();
+                onClose();
+                break;
+            case "open_in_tab":
+                onOpenInTab?.();
                 onClose();
                 break;
             case "copy_stream_url":
@@ -189,6 +193,8 @@ onProperties, onInspectArchive, onExtractArchive, onCompress, isArchive = false,
     const deleteOr = (entry) => (hideDelete
         ? (protectionNote ? [{ icon: ShieldCheck, label: protectionNote, action: "protection_note", disabled: true }] : [])
         : [entry]);
+    // Folders can open in a tab of their own (computers and tablets)
+    const openInTab = onOpenInTab && itemType === "folder" ? [{ icon: AppWindow, label: "Open in new tab", action: "open_in_tab" }] : [];
     const menuItems = isTrashMode
         ? (itemType === "empty"
             ? [
@@ -270,6 +276,7 @@ onProperties, onInspectArchive, onExtractArchive, onCompress, isArchive = false,
                         action: "open",
                         shortcut: "Enter",
                     },
+                    ...openInTab,
                     { divider: true, label: "", action: "" },
                     {
                         icon: Info,
@@ -287,6 +294,7 @@ onProperties, onInspectArchive, onExtractArchive, onCompress, isArchive = false,
                             action: "open",
                             shortcut: "Enter",
                         },
+                        ...openInTab,
                         ...(isVideo && onCopyStreamUrl
                             ? [
                                 {
@@ -383,6 +391,7 @@ onProperties, onInspectArchive, onExtractArchive, onCompress, isArchive = false,
                             action: "open",
                             shortcut: "Enter",
                         },
+                        ...openInTab,
                         ...(isVideo && onCopyStreamUrl
                             ? [
                                 {

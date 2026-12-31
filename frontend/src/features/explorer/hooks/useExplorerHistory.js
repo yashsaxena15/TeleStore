@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { explorerUrl, pathFromUrl, sameLocation, viewFromPathname } from "../lib/explorerRoutes";
 
 /**
@@ -9,10 +9,10 @@ import { explorerUrl, pathFromUrl, sameLocation, viewFromPathname } from "../lib
  * - Back/Forward (or any address change) restores the location saved with that entry;
  * - opening a page (Settings, Storage…) leaves the Files location alone until Files is shown again.
  *
+ * `location` is the place the open tab shows (see features/tabs/useTabs).
  * Returns { view, showFiles }: the page the address shows, and a function that switches to Files.
  */
-export function useExplorerHistory({ currentPath, selectedFilter, cloudBreadcrumbs, setCurrentPath, setSelectedFilter, setCloudBreadcrumbs }) {
-    const location = useLocation();
+export function useExplorerHistory({ location, onNavigated, currentPath, selectedFilter, cloudBreadcrumbs, setCurrentPath, setSelectedFilter, setCloudBreadcrumbs }) {
     const navigate = useNavigate();
     const view = viewFromPathname(location.pathname);
     const wantFiles = useRef(false);
@@ -41,6 +41,7 @@ export function useExplorerHistory({ currentPath, selectedFilter, cloudBreadcrum
         // Drive folders have no address of their own; their history entry carries the location
         const url = here.filter.startsWith("cloud:") ? "/" : explorerUrl(here.path);
         navigate(url, { state: { explorer: here }, replace: view === "files" && !saved });
+        onNavigated?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the location itself changes
     }, [currentPath, selectedFilter, cloudBreadcrumbs, showFilesRequest]);
 

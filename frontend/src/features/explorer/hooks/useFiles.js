@@ -1,9 +1,12 @@
+import { useEffect, useRef } from 'react';
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { apiFileToFileItem } from '@/features/explorer/fileTypes';
 import logger from '@/lib/logger';
 import { handleApiError } from '@/lib/errorHandler';
-export const useFiles = (path = '/', page, pageSize, sortBy, sortOrder) => {
+export const useFiles = (path = '/', page, pageSize, sortBy, sortOrder, scope) => {
+    // While a folder loads, the last one stays on screen; not across tabs, where it would look like the wrong tab
+    const shownFor = useRef(scope);
     const query = useQuery({
         queryKey: ['files', path, page, pageSize, sortBy, sortOrder],
         queryFn: async () => {
@@ -26,11 +29,17 @@ export const useFiles = (path = '/', page, pageSize, sortBy, sortOrder) => {
                 throw error;
             }
         },
-        placeholderData: keepPreviousData,
+        placeholderData: shownFor.current === scope ? keepPreviousData : undefined,
         staleTime: 1000 * 60 * 5, // 5 minutes
         refetchOnWindowFocus: true,
     });
+    const settled = query.isSuccess && !query.isPlaceholderData;
+    useEffect(() => {
+        if (settled)
+            shownFor.current = scope;
+    }, [settled, scope]);
     return {
+        isPlaceholder: query.isPlaceholderData,
         files: query.data?.files || [],
         pagination: query.data?.pagination,
         isLoading: query.isLoading,
