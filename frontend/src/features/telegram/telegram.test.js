@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { BLOCK, blocksFor, inOrder } from "./telegramRanges";
+import { mediaType } from "./mediaTypes";
+import { BLOCK, blocksFor, inOrder, recentBlocks } from "./telegramRanges";
 import { forgetLogin, hasSavedLogins, rememberLogin, savedLogin } from "./telegramLogins";
 
 describe("blocksFor", () => {
@@ -47,6 +48,57 @@ describe("inOrder", () => {
             for await (const n of inOrder([1, 2, 3], async (n) => { if (n === 2) throw new Error("no"); return n; }, 3)) got.push(n);
         })()).rejects.toThrow("no");
         expect(got).toEqual([1]);
+    });
+});
+
+describe("recentBlocks", () => {
+    const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+    it("fetches a block once while it's remembered", async () => {
+        const fetched = [];
+        const blocks = recentBlocks(2);
+        const read = (key) => blocks.read(key, async () => { fetched.push(key); return key; });
+        expect(await Promise.all([read("a"), read("a")])).toEqual(["a", "a"]);
+        await read("b");
+        await read("a");
+        expect(fetched).toEqual(["a", "b"]);
+        await read("c"); // "b" was used longest ago
+        await read("a");
+        await read("b");
+        expect(fetched).toEqual(["a", "b", "c", "b"]);
+    });
+    it("asks again after a failure", async () => {
+        const blocks = recentBlocks(2);
+        await expect(blocks.read("a", async () => { throw new Error("no"); })).rejects.toThrow("no");
+        expect(await blocks.read("a", async () => 1)).toBe(1);
+    });
+    it("stops a block nobody waits for, unless someone comes back soon", async () => {
+        const blocks = recentBlocks(4, 20);
+        const stopped = [];
+        const slow = (key, ms) => (signal) => new Promise((resolve, reject) => {
+            setTimeout(() => resolve(key), ms);
+            signal.addEventListener("abort", () => { stopped.push(key); reject(new Error("stopped")); });
+        });
+        const leave = async (key) => {
+            const abort = new AbortController();
+            const reading = blocks.read(key, slow(key, 60), abort.signal);
+            abort.abort();
+            await expect(reading).rejects.toThrow();
+        };
+        await leave("a");
+        await leave("b");
+        expect(await blocks.read("b", slow("b", 60))).toBe("b");
+        await pause(30);
+        expect(stopped).toEqual(["a"]);
+    });
+});
+
+describe("mediaType", () => {
+    it("goes by the name when Telegram doesn't know", () => {
+        expect(mediaType("a.MP4", "application/octet-stream")).toBe("video/mp4");
+        expect(mediaType("a.flac", undefined)).toBe("audio/flac");
+        expect(mediaType("a.mp4", "video/webm")).toBe("video/webm");
+        expect(mediaType("page.html", "")).toBe("application/octet-stream");
     });
 });
 

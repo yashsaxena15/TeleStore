@@ -18,6 +18,9 @@ import { Input } from "@/components/ui/input";
 import { detailsDate, exposureCells, fileChips, timelineDate, viewerDay, viewerLine } from "./timeline";
 import { ALBUMS_KEY, useAlbums } from "./Collections";
 import { downloadItem, mediaUrl } from "./media";
+import { stopWhenGone, useMediaSource, useStuckWatch } from "@/features/telegram/useMediaSource";
+import { SourceDialog } from "@/features/telegram/SourceDialog";
+import { SourceBadge } from "@/features/telegram/SourceBadge";
 import { NO_ZOOM, panBy, toggleZoom, wheelFactor, zoomAt } from "./zoom";
 import { cachedPicture } from "@/features/explorer/Thumbnail";
 import { LOCKED_STATUS_KEY, useMoveToLocked } from "./LockedFolder";
@@ -433,6 +436,16 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
     };
 
     const date = useMemo(() => (current ? timelineDate(current) : null), [current]);
+    // A video straight from Telegram, or through the server (then, or if Telegram fails, the person chooses)
+    const source = useMediaSource(current?.fileType === "video" ? { url: mediaUrl(current), fileName: current.name, fileItem: current } : null);
+    const videoRef = useRef(null);
+    const [waiting, setWaiting] = useState(false);
+    useEffect(() => {
+        setWaiting(Boolean(source.direct));
+        const el = videoRef.current;
+        return () => stopWhenGone(el);
+    }, [source.direct, source.url]);
+    useStuckWatch(Boolean(source.direct && waiting), current?.id, (reason) => source.failed(videoRef.current?.currentTime || source.position, reason));
     if (!current) return null;
     const isVideo = current.fileType === "video";
     const shown = chrome && !slideshow;
@@ -450,7 +463,9 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
       <div className="absolute inset-0 grid place-items-center overflow-hidden" onClick={() => { if (slideshow) setSlideshow(false); else setChrome((v) => !v); }}>
         {isVideo ? (<ZoomPan resetKey={current.id} onZoomedChange={setZoomed} doubleClick={false}>
             {/* Its still frame until it plays; the wheel or a pinch zooms the playing video */}
-            <video key={current.id} src={mediaUrl(current)} poster={placeholder || undefined} controls autoPlay playsInline className="max-w-full max-h-full" onClick={(e) => e.stopPropagation()}/>
+            <video ref={videoRef} key={`${current.id} ${source.url}`} onWaiting={() => setWaiting(true)} onCanPlay={() => setWaiting(false)} onPlaying={() => setWaiting(false)} src={source.url} poster={placeholder || undefined} controls autoPlay playsInline className="max-w-full max-h-full" onClick={(e) => e.stopPropagation()}
+                onLoadedMetadata={(e) => { if (source.position) e.currentTarget.currentTime = source.position; }}
+                onError={(e) => { if (source.direct) source.failed(e.currentTarget.currentTime || source.position); }}/>
           </ZoomPan>) : (<ZoomPan resetKey={current.id} onZoomedChange={setZoomed}>
             {/* The grid's thumbnail at once, then the full photo fades in over it (no spinner) */}
             {placeholder && !loaded && <img src={placeholder} alt="" aria-hidden="true" draggable={false} className="absolute inset-0 w-full h-full object-contain"/>}
@@ -459,7 +474,11 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
                 className={cn("relative w-full h-full object-contain transition-opacity duration-300", loaded || !placeholder ? "opacity-100" : "opacity-0")}/>
           </ZoomPan>)}
         {!isVideo && !loaded && <SlowLoadingLine key={current.id}/>}
+        {isVideo && shown && source.status !== "ask" && (<div className="absolute top-20 inset-x-0 grid justify-items-center pointer-events-none">
+            {source.status === "preparing" ? <span role="status" className="text-xs text-white/80">Opening from Telegram…</span> : !source.url.startsWith("blob:") && <SourceBadge direct={source.direct} className="bg-black/60 text-white/80"/>}
+          </div>)}
       </div>
+      {source.status === "ask" && <SourceDialog source={source} name={current.name} onClose={onClose}/>}
 
       {shown && index > 0 && <button type="button" onClick={() => go(-1)} className="hidden sm:grid absolute left-3 top-1/2 -translate-y-1/2 w-12 h-12 place-items-center rounded-full bg-black/40 hover:bg-black/60" aria-label="Previous"><ChevronLeft className="w-7 h-7"/></button>}
       {shown && index < items.length - 1 && <button type="button" onClick={() => go(1)} className="hidden sm:grid absolute right-3 top-1/2 -translate-y-1/2 w-12 h-12 place-items-center rounded-full bg-black/40 hover:bg-black/60" aria-label="Next"><ChevronRight className="w-7 h-7"/></button>}

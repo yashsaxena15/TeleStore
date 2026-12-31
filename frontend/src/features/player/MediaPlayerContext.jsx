@@ -1,12 +1,33 @@
 import React, { createContext, useContext, useState, useCallback, lazy, Suspense } from "react";
+import { Loader2 } from "lucide-react";
 import { ErrorBoundary } from "@/components/feedback/ErrorBoundary";
 import { PersistentAudioPlayer } from "./PersistentAudioPlayer";
 import { downloadManager } from "@/features/transfers/downloadManager";
+import { useMediaSource } from "@/features/telegram/useMediaSource";
+import { SourceDialog } from "@/features/telegram/SourceDialog";
 import { findVideoIndex, getNextVideoIndex, getPrevVideoIndex } from "./videoPlaylistHelpers";
 
 // The video player is split into its own chunk and loads on first play
 const MediaPlayer = lazy(() => import("./MediaPlayer").then((m) => ({ default: m.MediaPlayer })));
 export const MediaPlayerContext = createContext(undefined);
+
+// The video player, once it's settled where the video comes from (Telegram or the server)
+const SourcedVideo = ({ media, ...props }) => {
+    const source = useMediaSource(media);
+    const name = media.fileName || media.name;
+    if (source.status === "play") {
+        return (<MediaPlayer {...props} mediaUrl={source.url} serverUrl={media.url} direct={source.direct} startPosition={source.position} onDirectFailed={source.failed} fileItem={media.fileItem} fileName={name} fileType={media.fileType}/>);
+    }
+    return (<>
+      {!props.isMini && (<div className="fixed inset-0 z-50 bg-[#0a0a0a] text-white grid place-items-center" role="status">
+          <div className="grid gap-4 justify-items-center px-6 text-center">
+            {source.status === "preparing" && <><Loader2 className="w-10 h-10 animate-spin"/><p className="text-sm text-white/80">Opening from Telegram…</p></>}
+            <button type="button" onClick={props.onClose} className="h-9 px-4 rounded-md border border-white/20 text-sm hover:bg-white/10">Close</button>
+          </div>
+        </div>)}
+      {source.status === "ask" && <SourceDialog source={source} name={name} onClose={props.onClose}/>}
+    </>);
+};
 export const MediaPlayerProvider = ({ children }) => {
     // Video modal media & playlist state
     const [currentMedia, setCurrentMedia] = useState(null);
@@ -136,12 +157,9 @@ export const MediaPlayerProvider = ({ children }) => {
       <ErrorBoundary name="Video player" fallback="silent">
       <Suspense fallback={null}>
       {currentMedia && currentMedia.fileType === "video" && (
-        <MediaPlayer
+        <SourcedVideo
           key={currentMedia.url + (currentMedia.id || currentVideoIndex)}
-          mediaUrl={currentMedia.url}
-          fileItem={currentMedia.fileItem}
-          fileName={currentMedia.fileName || currentMedia.name}
-          fileType={currentMedia.fileType}
+          media={currentMedia}
           playlist={videoPlaylist}
           currentIndex={currentVideoIndex}
           onNext={currentVideoIndex < videoPlaylist.length - 1 ? playNextVideo : undefined}

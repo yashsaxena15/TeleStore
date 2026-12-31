@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Link } from "react-router-dom";
 import { encode } from "uqr";
 import { Loader2, Send } from "lucide-react";
 import { toast } from "sonner";
@@ -35,9 +34,10 @@ const PasswordForm = ({ error }) => {
 };
 
 /** Signs this browser in to Telegram, so files go straight between Telegram and this computer. */
-export const TelegramPanel = () => {
+export const TelegramPanel = ({ onSignedIn }) => {
     const state = useTelegram();
     useEffect(() => { connect(); }, []);
+    const start = () => signIn().then(() => { if (getState().status === "ready") onSignedIn?.(); });
 
     const end = async () => {
         try {
@@ -56,7 +56,7 @@ export const TelegramPanel = () => {
       {state.status === "ready" && <p className="text-sm flex items-center gap-2">Signed in as {state.name} <StatusPill tone="success">Connected</StatusPill></p>}
       {state.status === "unlinked" && (<div className="grid gap-3 justify-items-start">
           <p className="text-sm">{state.error}</p>
-          <Button asChild size="sm" variant="outline"><Link to="/settings?tab=account">Open Account settings</Link></Button>
+          <Button asChild size="sm" variant="outline"><a href="/settings?tab=account">Open Account settings</a></Button>
         </div>)}
       {state.status === "signedOut" && (<div className="grid gap-3 justify-items-start">
           {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
@@ -65,7 +65,7 @@ export const TelegramPanel = () => {
             <li>Only sign in on a computer you trust: this sign-in can open your whole Telegram account.</li>
             <li>Never scan a code someone else sends or shows you.</li>
           </ul>
-          <Button size="sm" onClick={signIn}>Sign in with a QR code</Button>
+          <Button size="sm" onClick={start}>Sign in with a QR code</Button>
         </div>)}
       {state.status === "qr" && (<div className="grid gap-3 justify-items-start">
           <QrCode text={state.url}/>

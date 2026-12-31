@@ -34,3 +34,47 @@ export async function* inOrder(items, fetchOne, ahead) {
         yield result;
     }
 }
+
+/**
+ * Remembers the last `max` blocks, so reading back and forth doesn't fetch them again: in many
+ * videos the sound and the picture lie far apart, and the browser keeps jumping between the two.
+ * A block nobody waits for any more is stopped after `graceMs` (the browser often comes right back).
+ */
+export function recentBlocks(max, graceMs = 2000) {
+    const kept = new Map(); // key → { job, users, pending, abort }, the most recently used last
+    const forget = (key, entry) => { if (kept.get(key) === entry) kept.delete(key); };
+
+    const start = (key, fetchOne) => {
+        const entry = { users: 0, pending: true, abort: new AbortController() };
+        entry.job = fetchOne(entry.abort.signal).finally(() => { entry.pending = false; });
+        entry.job.catch(() => forget(key, entry)); // a failed block is asked for again next time
+        return entry;
+    };
+    const read = async (key, fetchOne, signal) => {
+        signal?.throwIfAborted();
+        const entry = kept.get(key) ?? start(key, fetchOne);
+        kept.delete(key);
+        kept.set(key, entry);
+        for (const [old, { users }] of kept) {
+            if (kept.size <= max) break;
+            if (!users && old !== key) kept.delete(old);
+        }
+        entry.users++;
+        let onAbort;
+        try {
+            return await (signal ? Promise.race([entry.job, new Promise((_, reject) => {
+                onAbort = () => reject(signal.reason);
+                signal.addEventListener("abort", onAbort);
+            })]) : entry.job);
+        }
+        finally {
+            signal?.removeEventListener("abort", onAbort);
+            if (--entry.users === 0 && entry.pending) setTimeout(() => {
+                if (entry.users || !entry.pending) return;
+                forget(key, entry);
+                entry.abort.abort();
+            }, graceMs);
+        }
+    };
+    return { read, clear: () => kept.clear() };
+}

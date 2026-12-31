@@ -11,6 +11,9 @@ import { ALL_QUALITIES, formatTime, getFileExtension } from "./playerFormat";
 import { usePlayerKeyboard } from "./hooks/usePlayerKeyboard";
 import { PlayerControlsBar } from "./theater/PlayerControlsBar";
 import { canAddToPlaylist, requestAddToPlaylist } from "@/features/playlists/playlists";
+import { readFailure } from "@/features/telegram/mediaSource";
+import { stopWhenGone, useStuckWatch } from "@/features/telegram/useMediaSource";
+import { SourceBadge } from "@/features/telegram/SourceBadge";
 import { PlayerSettingsSheet } from "./theater/PlayerSettingsSheet";
 
 // How long the theater takes to shrink into the dock
@@ -33,6 +36,9 @@ function parkVideoHost(host) {
 import { PlayerInfoDialogs } from "./theater/PlayerInfoDialogs";
 export const MediaPlayer = ({
     mediaUrl,
+    serverUrl = mediaUrl, // for apps outside this page, which can't reach this page's Telegram connection
+    direct = false, // mediaUrl comes straight from Telegram
+    onDirectFailed,
     fileItem,
     fileName,
     fileType,
@@ -50,6 +56,7 @@ export const MediaPlayer = ({
     const isMobile = useIsMobile();
     const isAudio = fileType === "audio" || fileType === "voice";
     const fullMediaUrl = useMemo(() => {
+        const mediaUrl = serverUrl;
         if (!mediaUrl)
             return "";
         if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
@@ -59,7 +66,7 @@ export const MediaPlayer = ({
             return `${window.location.origin}${mediaUrl.startsWith("/") ? "" : "/"}${mediaUrl}`;
         }
         return mediaUrl;
-    }, [mediaUrl]);
+    }, [serverUrl]);
     // Elements
     const containerRef = useRef(null);
     const mediaElementRef = useRef(null);
@@ -105,7 +112,7 @@ export const MediaPlayer = ({
     // Stream offset, master duration, native dimensions, and pending seek refs
     const masterDurationRef = useRef(0);
     const streamStartTimeRef = useRef(0);
-    const pendingSeekRef = useRef(null);
+    const pendingSeekRef = useRef(startPosition || null);
     const nativeVideoDimensionsRef = useRef(null);
     // Format detection: browsers natively support mp4, webm, etc. MKV, avi, ts require fMP4 remuxing
     const isBrowserNative = useMemo(() => {
@@ -343,7 +350,13 @@ export const MediaPlayer = ({
         if (pending?.play && el?.paused)
             el.play().catch(() => { });
     }, [videoHost]);
-    useEffect(() => () => videoHost.remove(), [videoHost]);
+    useEffect(() => {
+        const el = mediaElementRef.current;
+        return () => {
+            videoHost.remove();
+            stopWhenGone(el);
+        };
+    }, [videoHost]);
     const handleCanPlay = useCallback(() => {
         setIsBuffering(false);
         setHasPlaybackError(false);
@@ -676,9 +689,15 @@ export const MediaPlayer = ({
         }
         setIsBuffering(false);
     };
-    // Fetch media tracks info on mount
+    // Fetch media tracks info on mount. The server reads the file for it, so a video straight from
+    // Telegram waits until a menu that needs it is opened.
+    const [tracksWanted, setTracksWanted] = useState(!direct);
     useEffect(() => {
-        if (isAudio)
+        if (["settings", "quality", "audio", "subtitles"].includes(activeMenu))
+            setTracksWanted(true);
+    }, [activeMenu]);
+    useEffect(() => {
+        if (isAudio || !tracksWanted)
             return;
         const baseUrl = getApiBaseUrl() || "";
         const token = typeof window !== "undefined" ? localStorage.getItem("auth_token") : null;
@@ -717,7 +736,7 @@ export const MediaPlayer = ({
             .catch((err) => {
             console.warn("Failed to fetch media tracks info:", err);
         });
-    }, [fileName, isAudio]);
+    }, [fileName, isAudio, tracksWanted]);
     // Sync active text tracks when currentSubtitle changes
     useEffect(() => {
         const el = mediaElementRef.current;
@@ -811,6 +830,13 @@ export const MediaPlayer = ({
         }, 6000);
         return () => clearTimeout(timer);
     }, [isBuffering, currentQuality, fileName]);
+    // Another quality or audio track is made by the server
+    const playingDirect = direct && activeStreamUrl === mediaUrl;
+    const failDirect = (reason) => onDirectFailed?.(currentTime || pendingSeekRef.current, reason);
+    useStuckWatch(playingDirect && isBuffering, fileItem?.id, (reason) => {
+        if (!userPausedRef.current)
+            failDirect(reason);
+    });
     // Custom subtitle upload handler (.srt / .vtt)
     const handleCustomSubtitleUpload = (e) => {
         const file = e.target.files?.[0];
@@ -875,10 +901,14 @@ export const MediaPlayer = ({
           }
           // Code 2: MEDIA_ERR_NETWORK - network issue or temporary Telegram hiccup
           if (err && err.code === 2) {
-              if (retryCountRef.current < 3) {
+              // (a read from Telegram that failed has already been tried again by the browser)
+              if (retryCountRef.current < 3 && !(playingDirect && readFailure(fileItem?.id))) {
                   retryCountRef.current += 1;
                   console.log("Retrying video playback after network error, attempt:", retryCountRef.current);
                   setIsBuffering(true);
+                  // load() starts at the beginning: go back to where it stopped
+                  if (activeStreamUrl === mediaUrl && currentTime > 0)
+                      pendingSeekRef.current = currentTime;
                   setTimeout(() => {
                       if (mediaElementRef.current) {
                           mediaElementRef.current.load();
@@ -887,6 +917,11 @@ export const MediaPlayer = ({
                   }, 1200);
                   return;
               }
+          }
+          // Straight from Telegram: the server is only used if the person says so
+          if (playingDirect) {
+              failDirect();
+              return;
           }
           // Code 3: MEDIA_ERR_DECODE or Code 4: MEDIA_ERR_SRC_NOT_SUPPORTED
           // Browser cannot decode this format (e.g. 4K HEVC unsupported profile)
@@ -1026,6 +1061,7 @@ export const MediaPlayer = ({
             <span className="px-1.5 py-0.5 text-[10px] sm:text-xs font-mono font-bold uppercase rounded bg-white/15 text-white/80 border border-white/10 flex-shrink-0 tracking-wider">
               {fileExt}
             </span>
+            {!mediaUrl.startsWith("blob:") && <SourceBadge direct={playingDirect} className="bg-white/15 text-white/80 max-sm:absolute max-sm:top-14 max-sm:left-4"/>}
           </div>
         </div>
 
@@ -1072,7 +1108,7 @@ export const MediaPlayer = ({
 
       <PlayerSettingsSheet activeMenu={activeMenu} audioTracks={audioTracks} availableQualities={availableQualities} currentAudioTrack={currentAudioTrack} currentIndex={currentIndex} currentQuality={currentQuality} currentSubtitle={currentSubtitle} customSubtitleInputRef={customSubtitleInputRef} handleAudioTrackChange={handleAudioTrackChange} handleCustomSubtitleUpload={handleCustomSubtitleUpload} handlePlaybackRateChange={handlePlaybackRateChange} handleQualityChange={handleQualityChange} onSelectTrack={onSelectTrack} playbackRate={playbackRate} playlist={playlist} setActiveMenu={setActiveMenu} setCurrentSubtitle={setCurrentSubtitle} showControls={showControls} subtitlesList={subtitlesList}/>
 
-      <PlayerInfoDialogs activeMenu={activeMenu} duration={duration} fileExt={fileExt} fileName={fileName} fullMediaUrl={fullMediaUrl} setActiveMenu={setActiveMenu} showControls={showControls} videoDimensions={videoDimensions}/>
+      <PlayerInfoDialogs activeMenu={activeMenu} duration={duration} fileExt={fileExt} fileName={fileName} playingDirect={playingDirect} fullMediaUrl={fullMediaUrl} setActiveMenu={setActiveMenu} showControls={showControls} videoDimensions={videoDimensions}/>
     </div>
     </>);
 };
