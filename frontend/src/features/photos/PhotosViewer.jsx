@@ -21,6 +21,7 @@ import { downloadItem, mediaUrl } from "./media";
 import { stopWhenGone, useMediaSource, useStuckWatch } from "@/features/telegram/useMediaSource";
 import { SourceDialog } from "@/features/telegram/SourceDialog";
 import { SourceBadge } from "@/features/telegram/SourceBadge";
+import { isPicture, useWholeFile, wholeAddress } from "@/features/telegram/useWholeFile";
 import { NO_ZOOM, panBy, toggleZoom, wheelFactor, zoomAt } from "./zoom";
 import { cachedPicture } from "@/features/explorer/Thumbnail";
 import { LOCKED_STATUS_KEY, useMoveToLocked } from "./LockedFolder";
@@ -125,14 +126,20 @@ const BarButton = ({ icon: Icon, label, onClick }) => (<button type="button" onC
     <span className="text-sm">{label}</span>
   </button>);
 
+const PhotoSource = ({ direct }) => (<div className="absolute top-20 inset-x-0 grid justify-items-center pointer-events-none">
+    <SourceBadge direct={direct} className="bg-black/60 text-white/80"/>
+  </div>);
+
 /** Prints one photo through a hidden frame (the browser's print dialog). */
-function printPhoto(item) {
+async function printPhoto(item) {
+    const address = await wholeAddress(item, mediaUrl(item));
+    if (!address) return;
     const frame = document.createElement("iframe");
     frame.style.cssText = "position:fixed;width:0;height:0;border:0;right:0;bottom:0";
     document.body.appendChild(frame);
     const doc = frame.contentDocument;
     doc.open();
-    doc.write(`<!doctype html><title>${item.name.replace(/</g, "")}</title><style>html,body{margin:0;height:100%}img{max-width:100%;max-height:100vh;display:block;margin:auto}</style><img src="${mediaUrl(item)}">`);
+    doc.write(`<!doctype html><title>${item.name.replace(/</g, "")}</title><style>html,body{margin:0;height:100%}img{max-width:100%;max-height:100vh;display:block;margin:auto}</style><img src="${address}">`);
     doc.close();
     const img = doc.querySelector("img");
     const go = () => { frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(() => frame.remove(), 60_000); };
@@ -143,7 +150,9 @@ function printPhoto(item) {
 async function sharePhoto(item) {
     try {
         if (navigator.canShare) {
-            const blob = await (await fetch(mediaUrl(item))).blob();
+            const address = await wholeAddress(item, mediaUrl(item));
+            if (!address) return;
+            const blob = await (await fetch(address)).blob();
             const file = new File([blob], item.name, { type: blob.type });
             if (navigator.canShare({ files: [file] })) {
                 await navigator.share({ files: [file], title: item.name });
@@ -438,6 +447,9 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
     const date = useMemo(() => (current ? timelineDate(current) : null), [current]);
     // A video straight from Telegram, or through the server (then, or if Telegram fails, the person chooses)
     const source = useMediaSource(current?.fileType === "video" ? { url: mediaUrl(current), fileName: current.name, fileItem: current } : null);
+    // A photo too, read whole
+    const isPhoto = current && current.fileType !== "video";
+    const photo = useWholeFile(isPhoto && isPicture(current.name) ? current : null, isPhoto ? mediaUrl(current) : undefined);
     const videoRef = useRef(null);
     const [waiting, setWaiting] = useState(false);
     useEffect(() => {
@@ -469,15 +481,18 @@ export const PhotosViewer = ({ items: initialItems, index: startIndex, onClose, 
           </ZoomPan>) : (<ZoomPan resetKey={current.id} onZoomedChange={setZoomed}>
             {/* The grid's thumbnail at once, then the full photo fades in over it (no spinner) */}
             {placeholder && !loaded && <img src={placeholder} alt="" aria-hidden="true" draggable={false} className="absolute inset-0 w-full h-full object-contain"/>}
-            <img key={current.id} src={mediaUrl(current)} alt={current.photoCaption || current.name} draggable={false}
+            <img key={current.id} src={photo.url} alt={current.photoCaption || current.name} draggable={false}
                 onLoad={() => setLoadedId(current.id)}
                 className={cn("relative w-full h-full object-contain transition-opacity duration-300", loaded || !placeholder ? "opacity-100" : "opacity-0")}/>
           </ZoomPan>)}
         {!isVideo && !loaded && <SlowLoadingLine key={current.id}/>}
+        {!isVideo && shown && photo.url && !photo.url.startsWith("blob:") && <PhotoSource direct={false}/>}
+        {!isVideo && shown && photo.direct && <PhotoSource direct/>}
         {isVideo && shown && source.status !== "ask" && (<div className="absolute top-20 inset-x-0 grid justify-items-center pointer-events-none">
             {source.status === "preparing" ? <span role="status" className="text-xs text-white/80">Opening…</span> : !source.url.startsWith("blob:") && <SourceBadge direct={source.direct} className="bg-black/60 text-white/80"/>}
           </div>)}
       </div>
+      {!isVideo && photo.status === "ask" && <SourceDialog action="open" source={photo} name={current.name} onClose={onClose}/>}
       {source.status === "ask" && <SourceDialog source={source} name={current.name} onClose={onClose}/>}
 
       {shown && index > 0 && <button type="button" onClick={() => go(-1)} className="hidden sm:grid absolute left-3 top-1/2 -translate-y-1/2 w-12 h-12 place-items-center rounded-full bg-black/40 hover:bg-black/60" aria-label="Previous"><ChevronLeft className="w-7 h-7"/></button>}

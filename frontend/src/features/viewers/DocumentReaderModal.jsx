@@ -21,9 +21,16 @@ import "prismjs/components/prism-yaml";
 import { toast } from "sonner";
 
 // Spreadsheet and slide viewers (xlsx, react-pptx) load only for those file types
+import { SourceBadge } from "@/features/telegram/SourceBadge";
+import { SourceDialog } from "@/features/telegram/SourceDialog";
+import { canReadWhole, useWholeFile } from "@/features/telegram/useWholeFile";
+import { downloadManager } from "@/features/transfers/downloadManager";
 const SpreadsheetViewer = lazy(() => import("./SpreadsheetViewer").then((m) => ({ default: m.SpreadsheetViewer })));
 const PresentationViewer = lazy(() => import("./PresentationViewer").then((m) => ({ default: m.PresentationViewer })));
-export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) => {
+// `item`: one of the person's own files, which then opens (and downloads) straight from Telegram
+export const DocumentReaderModal = ({ url: address, fileName, fileExtension, item, onClose, }) => {
+    const source = useWholeFile(item, address);
+    const url = source.url; // none until it's here
     const ext = (fileExtension || fileName.split(".").pop() || "").toLowerCase();
     const SPREADSHEET_EXTS = ["xlsx", "xls", "xlsm", "xlsb", "xltx", "csv", "tsv", "ods"];
     const isSpreadsheet = SPREADSHEET_EXTS.includes(ext);
@@ -46,6 +53,7 @@ export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) 
     const [fontSize, setFontSize] = useState(14);
     // E-book state
     const [epubLocation, setEpubLocation] = useState(0);
+    const [epubBook, setEpubBook] = useState(null);
     // Comic state
     const [comicImages, setComicImages] = useState([]);
     const [comicMode, setComicMode] = useState("webtoon");
@@ -97,6 +105,7 @@ export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) 
         let createdUrls = [];
         setIsLoading(true);
         setError(null);
+        if (!url) return undefined;
         const loadContent = async () => {
             try {
                 if (isSpreadsheet || isPresentation) {
@@ -157,6 +166,14 @@ export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) 
                         setIsLoading(false);
                     }
                 }
+                else if (isEpub && url.startsWith("blob:")) {
+                    // The reader takes an address without ".epub" for an unpacked book
+                    const book = await (await fetch(url)).arrayBuffer();
+                    if (isMounted) {
+                        setEpubBook(book);
+                        setIsLoading(false);
+                    }
+                }
                 else {
                     // For PDF or EPUB, let viewer component load stream directly
                     setIsLoading(false);
@@ -202,7 +219,10 @@ export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) 
         }
     };
     // A saved offline copy (blob:) downloads as it is
-    const downloadUrl = url.startsWith("blob:") ? url : `${url}&download=1`;
+    const downloadUrl = address.startsWith("blob:") ? address : `${address}&download=1`;
+    // Through Transfers, so it comes straight from Telegram too
+    const download = canReadWhole(item, address) ? (e) => { e.preventDefault(); downloadManager.addDownload(address, fileName, item); } : undefined;
+    if (source.status === "ask") return <SourceDialog action="open" source={source} name={fileName} onClose={onClose}/>;
     return (<div ref={modalRef} role="dialog" aria-modal="true" aria-labelledby="doc-reader-title" className="fixed inset-0 z-50 bg-black/90 flex flex-col backdrop-blur-sm animate-in fade-in duration-200">
       {/* Top Navigation Bar */}
       <header className="h-14 bg-zinc-900/90 border-b border-zinc-800 px-4 flex items-center justify-between select-none shrink-0 z-20">
@@ -226,6 +246,8 @@ export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) 
 
         {/* Action Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2">
+          {item && url && !url.startsWith("blob:") && <SourceBadge direct={false} className="bg-zinc-800 text-zinc-300"/>}
+          {source.direct && <SourceBadge direct className="bg-zinc-800 text-zinc-300"/>}
           {/* Code/Text Zoom Controls */}
           {(isCodeOrText || isMarkdown) && (<div className="hidden sm:flex items-center gap-1 bg-zinc-800 rounded p-0.5 mr-2">
               <button onClick={() => setFontSize((s) => Math.max(10, s - 2))} aria-label="Decrease font size" className="p-1.5 text-zinc-400 hover:text-white rounded hover:bg-zinc-700 transition" title="Decrease font size">
@@ -257,12 +279,12 @@ export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) 
             </div>)}
 
           {/* Open in New Tab Button */}
-          <a href={url} target="_blank" rel="noopener noreferrer" aria-label="Open in new browser tab" className="p-2 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition" title="Open in new browser tab">
+          {url && <a href={url} target="_blank" rel="noopener noreferrer" aria-label="Open in new browser tab" className="p-2 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition" title="Open in new browser tab">
             <ExternalLink className="w-4 h-4"/>
-          </a>
+          </a>}
 
           {/* Download Direct */}
-          <a href={downloadUrl} aria-label="Download file" className="p-2 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition" title="Download file">
+          <a href={downloadUrl} onClick={download} aria-label="Download file" className="p-2 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition" title="Download file">
             <Download className="w-4 h-4"/>
           </a>
 
@@ -282,23 +304,23 @@ export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) 
       <div className="flex-1 relative overflow-hidden bg-zinc-950 flex flex-col">
         {isLoading && (<div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-zinc-950/80 z-30">
             <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
-            <p className="text-sm text-zinc-400">Loading {fileName}...</p>
+            <p className="text-sm text-zinc-400">Loading {fileName}...{source.progress > 0 && ` ${source.progress}%`}</p>
           </div>)}
 
         {error && (<div className="m-auto max-w-md p-6 bg-red-950/40 border border-red-800/60 rounded-xl text-center">
             <p className="text-red-300 font-semibold mb-2">Could not preview document</p>
             <p className="text-xs text-red-400/80 mb-4">{error}</p>
-            <a href={downloadUrl} className="inline-flex items-center gap-2 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md text-sm font-medium transition">
+            <a href={downloadUrl} onClick={download} className="inline-flex items-center gap-2 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md text-sm font-medium transition">
               <Download className="w-4 h-4"/> Download File Instead
             </a>
           </div>)}
 
         {/* 1. PDF Viewer */}
-        {isPdf && !error && (<iframe src={`${url}#toolbar=1&navpanes=1&statusbar=1`} className="w-full h-full border-none bg-zinc-900" title={fileName}/>)}
+        {isPdf && url && !error && (<iframe src={`${url}#toolbar=1&navpanes=1&statusbar=1`} className="w-full h-full border-none bg-zinc-900" title={fileName}/>)}
 
         {/* 2. EPUB E-Book Reader */}
-        {isEpub && !error && (<div className="w-full h-full relative">
-            <ReactReader url={url} location={epubLocation} locationChanged={(loc) => setEpubLocation(loc)} epubOptions={{
+        {isEpub && url && (epubBook || !url.startsWith("blob:")) && !error && (<div className="w-full h-full relative">
+            <ReactReader url={epubBook || url} location={epubLocation} locationChanged={(loc) => setEpubLocation(loc)} epubOptions={{
                 flow: "paginated",
                 width: "100%",
                 height: "100%",
@@ -355,10 +377,10 @@ export const DocumentReaderModal = ({ url, fileName, fileExtension, onClose, }) 
           </div>)}
 
         {/* 7. Spreadsheet Viewer (Excel, CSV, TSV, ODS) */}
-        {isSpreadsheet && !error && (<Suspense fallback={null}><SpreadsheetViewer url={url} fileName={fileName}/></Suspense>)}
+        {isSpreadsheet && url && !error && (<Suspense fallback={null}><SpreadsheetViewer url={url} fileName={fileName}/></Suspense>)}
 
         {/* 8. Presentation Viewer (PowerPoint, PPTX, PPT, etc.) */}
-        {isPresentation && !error && (<Suspense fallback={null}><PresentationViewer url={url} fileName={fileName}/></Suspense>)}
+        {isPresentation && url && !error && (<Suspense fallback={null}><PresentationViewer url={url} fileName={fileName}/></Suspense>)}
       </div>
     </div>);
 };

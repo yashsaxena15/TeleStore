@@ -1,7 +1,8 @@
-// Settles where a download comes from, asking the person when Telegram can't be used.
-import { resolveDownload, serverUntilReload, setPlaysFromServer } from "./mediaSource";
+// Settles where a download comes from, an upload goes to, or an opened file is read from, asking the
+// person when Telegram can't be used.
+import { resolveDownload, resolveUpload, resolveWhole, serverUntilReload, setPlaysFromServer } from "./mediaSource";
 
-let question = null; // { name, signIn, error, answered, give }
+let question = null; // { action, name, signIn, error, answered, give }
 const listeners = new Set();
 const show = (next) => {
     question = next;
@@ -13,13 +14,13 @@ export const onQuestion = (fn) => {
     return () => listeners.delete(fn);
 };
 
-/** → "server", "retry" or null (closed). Several downloads that ask at once share one question. */
-export function askDownloadSource({ name, signIn = false, error }) {
+/** → "server", "retry" or null (closed). Several transfers that ask at once share one question. */
+export function askDownloadSource({ action = "download", name, signIn = false, error }) {
     if (!question) {
         let give;
         const answered = new Promise((resolve) => { give = resolve; });
         show({
-            name, signIn, error, answered,
+            action, name, signIn, error, answered,
             give(answer, remember) {
                 if (answer === "server") {
                     if (remember) setPlaysFromServer(true);
@@ -33,16 +34,22 @@ export function askDownloadSource({ name, signIn = false, error }) {
     return question.answered;
 }
 
-/** → { from: "telegram" | "server", chosen } (`chosen`: the person picked the server), or null when
- *  they closed the question. */
-export async function chooseDownloadSource(item, { onAsk } = {}) {
+async function choose(find, about, onAsk) {
     for (;;) {
-        const found = await resolveDownload(item);
+        const found = await find();
         if (!found.ask) return found;
         onAsk?.(true);
-        const answer = await askDownloadSource({ name: item.name, signIn: found.signIn, error: found.error });
+        const answer = await askDownloadSource({ ...about, signIn: found.signIn, error: found.error });
         onAsk?.(false);
         if (answer === "server") return { from: "server", chosen: true };
         if (!answer) return null;
     }
 }
+
+/** → { from: "telegram" | "server", chosen } (`chosen`: the person picked the server), or null when
+ *  they closed the question. */
+export const chooseDownloadSource = (item, { onAsk } = {}) => choose(() => resolveDownload(item), { name: item.name }, onAsk);
+/** The same for sending a file called `name` to the folder `path`. */
+export const chooseUploadTarget = (name, path, { onAsk } = {}) => choose(() => resolveUpload(path), { action: "upload", name }, onAsk);
+/** The same for opening [item] whole. */
+export const chooseWholeSource = (item) => choose(() => resolveWhole(item), { action: "open", name: item.name });

@@ -6,18 +6,21 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 
 const TelegramSignInStep = lazy(() => import("./TelegramSignInStep").then((m) => ({ default: m.TelegramSignInStep })));
 
-/** Asks how to play (or download) when Telegram can't be used: sign in (or try again), or use the server. */
+const VERBS = { play: "Play", open: "Open", download: "Download", upload: "Upload" };
+
+/** Asks how to play (or open, download, upload) when Telegram can't be used: sign in (or try again), or use the server. */
 export const SourceDialog = ({ source, name, onClose, action = "play" }) => {
     const [signingIn, setSigningIn] = useState(false);
     const [remember, setRemember] = useState(false);
     const retry = useRef(source.retry);
     retry.current = source.retry;
+    const way = action === "upload" ? "straight to Telegram" : "straight from Telegram";
     const onReady = useCallback(() => retry.current(), []);
 
     return (<Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto" onKeyDown={(e) => e.stopPropagation()}>
         <DialogHeader>
-          <DialogTitle>{source.signIn ? `${action === "play" ? "Play" : "Download"} straight from Telegram?` : `Couldn't ${action} straight from Telegram`}</DialogTitle>
+          <DialogTitle>{source.signIn ? `${VERBS[action]} ${way}?` : `Couldn't ${action} ${way}`}</DialogTitle>
           <DialogDescription className="break-words">{source.signIn
             ? `Sign in to Telegram on this browser, or ${action} “${name}” through the TeleStore server.`
             : `You can still ${action} “${name}” through the TeleStore server.`}</DialogDescription>
@@ -28,7 +31,7 @@ export const SourceDialog = ({ source, name, onClose, action = "play" }) => {
             : (<label className="flex items-start gap-3 text-sm cursor-pointer">
                 <Checkbox className="mt-0.5" checked={remember} onCheckedChange={(v) => setRemember(v === true)}/>
                 <span>Always use the server on this browser
-                  <span className="block text-xs text-muted-foreground">For playing and downloading. You can change this in Settings &gt; Telegram.</span></span>
+                  <span className="block text-xs text-muted-foreground">For playing, opening, downloading and uploading. You can change this in Settings &gt; Telegram.</span></span>
               </label>)}
         <DialogFooter className="gap-2 sm:gap-0">
           <Button variant="outline" onClick={() => source.useServer(remember && !signingIn)}>Use server</Button>

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { currentQuestion, onQuestion } from "./downloadSource";
 import { SourceDialog } from "./SourceDialog";
 
-/** Shown over any page when a download can't come straight from Telegram. */
+/** Shown over any page when a download, an upload or an opened file can't use Telegram. */
 export const DownloadSourceDialog = () => {
     const question = useSyncExternalStore(onQuestion, currentQuestion);
     if (!question) return null;
@@ -12,5 +12,5 @@ export const DownloadSourceDialog = () => {
         retry: () => question.give("retry"),
         useServer: (remember) => question.give("server", remember),
     };
-    return <SourceDialog action="download" source={source} name={question.name} onClose={() => question.give(null)}/>;
+    return <SourceDialog action={question.action} source={source} name={question.name} onClose={() => question.give(null)}/>;
 };

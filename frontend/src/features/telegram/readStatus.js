@@ -20,3 +20,8 @@ export function noteWait(ms) {
 }
 /** Did Telegram make this account wait just now (or is it still)? */
 export const limitedLately = (withinMs = 20_000) => Date.now() - limitedUntil < withinMs;
+
+/** Why something from Telegram stands still. */
+export const stuckReason = () => (limitedLately()
+    ? "Telegram is limiting your account's download speed right now. Accounts without Telegram Premium have to wait between bursts."
+    : "This stood still for too long. The connection to Telegram may be slow right now.");

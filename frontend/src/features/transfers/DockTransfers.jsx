@@ -46,7 +46,7 @@ const TransferItem = ({ item, actions }) => {
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-xs font-medium truncate" title={name}>{name}</span>
             {badge && <span className={cn("text-[9.5px] px-1.5 py-px rounded font-semibold shrink-0", toneClass)}>{badge}</span>}
-            {item.type === "download" && item.direct !== undefined && <SourceBadge short direct={item.direct} className="bg-muted text-muted-foreground"/>}
+            {!isRemote && item.direct !== undefined && <SourceBadge short direct={item.direct} className="bg-muted text-muted-foreground"/>}
             {isRemote && item.peer_count > 0 && <span className="text-[9.5px] px-1.5 py-px rounded font-semibold bg-warning/15 text-warning shrink-0">{item.peer_count} peers</span>}
           </div>
           {isRemote && item.phase && <div className={cn("text-[10.5px] truncate", tone === "warning" ? "text-warning font-medium" : tone === "info" ? "text-info font-medium" : "text-muted-foreground")}>{item.phase}</div>}

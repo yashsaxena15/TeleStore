@@ -145,9 +145,9 @@ def test_pages_carry_security_headers(client):
 def test_the_app_page_allows_its_fonts_but_no_outside_scripts():
     from telestore.api.app import APP_CSP
     assert "https://fonts.googleapis.com" in APP_CSP and "https://fonts.gstatic.com" in APP_CSP
-    # The browser's own Telegram connection, and no other site's sockets
+    # Files the page itself holds, the browser's own Telegram connection, and no other site's sockets
     connect_src = APP_CSP.split("connect-src", 1)[1].split(";", 1)[0]
-    assert connect_src.split() == ["'self'", "https:", "wss://*.web.telegram.org"]
+    assert connect_src.split() == ["'self'", "blob:", "https:", "wss://*.web.telegram.org"]
     script_src = APP_CSP.split("script-src", 1)[1].split(";", 1)[0]
     assert "https" not in script_src and "unsafe-inline" not in script_src
 

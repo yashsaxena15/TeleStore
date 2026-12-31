@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { limitedLately, noteRead, noteWait, readFailure, stillArriving } from "./readStatus";
-import { stuckReason } from "./useMediaSource";
+import { limitedLately, noteRead, noteWait, readFailure, stillArriving, stuckReason } from "./readStatus";
 
 describe("why something stands still", () => {
     afterEach(() => vi.useRealTimers());

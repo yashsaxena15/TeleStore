@@ -2,6 +2,7 @@ import { getApiBaseUrl } from '@/lib/api';
 import authService from '@/features/auth/authService';
 import logger from '@/lib/logger';
 import { smoothSpeed } from './speed';
+import { askDownloadSource, chooseUploadTarget } from '@/features/telegram/downloadSource';
 // Chunks of one file sent at the same time. The server writes each at its own place in the file.
 const PARALLEL_CHUNKS = 4;
 const RESUME_KEY = 'telestore.uploadResume';
@@ -60,6 +61,7 @@ export class UploadManager {
     activeUploads = new Set();
     maxConcurrentUploads = 2;
     listeners = [];
+    controls = new Map(); // upload id → { pause, resume, committed } while it's sent straight to Telegram
     constructor() {
         // Initialize UploadManager
     }
@@ -116,7 +118,13 @@ export class UploadManager {
             return;
         if (item.status === 'uploading') {
             item.status = 'paused';
-            if (item.abortController) {
+            item.speed = 0;
+            item.eta = undefined;
+            const controls = this.controls.get(id);
+            if (controls) {
+                controls.pause();
+            }
+            else if (item.abortController) {
                 item.abortController.abort();
             }
             this.activeUploads.delete(id);
@@ -134,6 +142,15 @@ export class UploadManager {
         const item = this.uploads.get(id);
         if (!item || item.status !== 'paused')
             return;
+        const controls = this.controls.get(id);
+        if (controls) {
+            // Goes on where it stopped
+            item.status = 'uploading';
+            this.activeUploads.add(id);
+            controls.resume();
+            this.notifyListeners();
+            return;
+        }
         item.status = 'queued';
         item.error = undefined;
         if (!this.queue.includes(id)) {
@@ -146,9 +163,8 @@ export class UploadManager {
     // Cancel an upload (and tell backend to purge temporary storage)
     cancelUpload(id) {
         const item = this.uploads.get(id);
-        if (!item)
-            return;
-        const wasActive = item.status === 'uploading';
+        if (!item || this.controls.get(id)?.committed)
+            return; // all of it is in Telegram and being saved: too late to stop
         item.status = 'cancelled';
         item.endTime = new Date();
         if (item.abortController) {
@@ -177,6 +193,8 @@ export class UploadManager {
         item.chunkIndex = 0;
         item.uploadId = undefined;
         item.received = undefined;
+        item.server = undefined;
+        item.direct = undefined;
         item.error = undefined;
         item.startTime = undefined;
         item.endTime = undefined;
@@ -252,6 +270,102 @@ export class UploadManager {
             this.executeUpload(nextId);
         }
     }
+    /** Sends an upload straight to Telegram. Returns true when it's done (or was stopped), false when
+     *  it's to go through the server; throws what TeleStore itself refused. */
+    async uploadToTelegram(item) {
+        const { id } = item;
+        const abort = new AbortController();
+        item.abortController = abort;
+        const { signal } = abort;
+        const asking = (on) => {
+            item.asking = on || undefined;
+            this.notifyListeners();
+        };
+        const serverForWaiting = () => {
+            // Said once for everything that's still waiting
+            this.uploads.forEach((other) => {
+                if (other === item || other.status === 'queued') other.server = true;
+            });
+        };
+        const stop = () => {
+            if (item.status === 'uploading') item.status = 'paused'; // resuming asks again
+            return true;
+        };
+        const done = (file) => {
+            Object.assign(item, { status: 'completed', progress: 100, bytesUploaded: item.filesize, speed: 0, eta: undefined, resultFile: file, finish: undefined, endTime: new Date() });
+            window.dispatchEvent(new CustomEvent('uploadCompleted', { detail: { file } }));
+            return true;
+        };
+        let preview;
+        for (;;) {
+            // Only saving was left the last time: the file itself isn't sent again
+            const source = item.finish ? { from: 'telegram' } : await chooseUploadTarget(item.filename, item.path, { onAsk: asking });
+            if (signal.aborted) return true;
+            if (!source) return stop();
+            if (source.chosen) serverForWaiting();
+            item.direct = source.from === 'telegram';
+            if (!item.direct) return false;
+            let held = null; // a promise while paused
+            let release = null;
+            const resume = () => { release?.(); held = null; release = null; };
+            const controls = { committed: false, pause: () => { held ??= new Promise((go) => { release = go; }); }, resume };
+            signal.addEventListener('abort', resume, { once: true });
+            let shownAt = Date.now();
+            let shownBytes = 0;
+            const onProgress = (sent) => {
+                const now = Date.now();
+                const seconds = (now - shownAt) / 1000;
+                if (seconds < 0.5 && sent < item.filesize) return;
+                item.bytesUploaded = sent;
+                item.progress = Math.min(99, Math.floor((sent / item.filesize) * 100));
+                if (item.status === 'uploading') {
+                    if (seconds >= 0.5) item.speed = smoothSpeed(item.speed || 0, (sent - shownBytes) / seconds, seconds);
+                    item.eta = item.speed > 0 ? Math.round((item.filesize - sent) / item.speed) : undefined;
+                }
+                if (seconds >= 0.5) {
+                    shownAt = now;
+                    shownBytes = sent;
+                }
+                this.notifyListeners();
+            };
+            try {
+                if (item.finish) return done(await item.finish());
+                Object.assign(item, { progress: 0, bytesUploaded: 0, speed: 0, eta: undefined });
+                this.controls.set(id, controls);
+                this.notifyListeners();
+                const [{ uploadFile }, { makePreview }] = await Promise.all([import('@/features/telegram/telegramFiles'), import('@/features/telegram/uploadPreview')]);
+                if (preview === undefined) preview = await makePreview(item.file);
+                return done(await uploadFile(item.file, item.path, {
+                    signal, onProgress, preview, gate: () => held, onSaving: () => { controls.committed = true; },
+                }));
+            }
+            catch (error) {
+                if (signal.aborted) return true;
+                item.finish = error?.finish;
+                if (error?.serverSaid) throw error;
+                this.controls.delete(id);
+                // Failed while paused: it's asked about now, not when it's resumed
+                if (item.status === 'paused') {
+                    item.status = 'uploading';
+                    this.activeUploads.add(id);
+                }
+                asking(true);
+                const { friendly } = await import('@/features/telegram/telegramClient');
+                const answer = await askDownloadSource({ action: 'upload', name: item.filename, error: friendly(error) });
+                asking(false);
+                if (signal.aborted) return true;
+                if (!answer) return stop();
+                if (answer === 'server') {
+                    serverForWaiting();
+                    item.direct = false;
+                    return false;
+                }
+            }
+            finally {
+                if (this.controls.get(id) === controls) this.controls.delete(id);
+            }
+        }
+    }
     async executeUpload(id) {
         const item = this.uploads.get(id);
         if (!item)
@@ -259,6 +373,15 @@ export class UploadManager {
         const baseUrl = getApiBaseUrl() || '';
         const authHeaders = authService.getAuthHeaders();
         try {
+            if (!item.server && !item.uploadId && await this.uploadToTelegram(item)) {
+                logger.info('[UploadManager] Straight to Telegram: ended', { id, status: item.status });
+                // Stopped and started again meanwhile: the new run keeps its place
+                if (item.status !== 'uploading' && item.status !== 'queued') this.activeUploads.delete(id);
+                this.notifyListeners();
+                this.processQueue();
+                return;
+            }
+            item.direct = false;
             // Step 1: Initialize session on backend if not already created. The same file to the
             // same folder after a page reload continues the server's session (resume_upload_id).
             if (!item.uploadId) {

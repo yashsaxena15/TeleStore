@@ -62,7 +62,7 @@ const openNow = (item) => {
         const photoItems = items.filter((it) => it.type !== "folder" &&
             (it.fileType === "photo" ||
                 PHOTO_EXTS.includes((it.extension || it.name.split('.').pop() || '').toLowerCase())));
-        const allImages = photoItems.map((it) => ({ url: fileUrl(it), fileName: it.name, id: it.is_cloud ? undefined : it.id }));
+        const allImages = photoItems.map((it) => ({ url: fileUrl(it), fileName: it.name, id: it.is_cloud ? undefined : it.id, item: it.is_cloud ? undefined : it }));
         const currentIdx = allImages.findIndex((img) => img.fileName === item.name);
         if (item.is_cloud) {
             const photoUrl = api.getCloudStreamUrl(cloudAccountId || item.cloud_account_id, item.cloud_file_id || item.id);
@@ -77,6 +77,7 @@ const openNow = (item) => {
                         url: fileUrl(item),
                         fileName: item.name,
                         id: item.id,
+                        item,
                     }],
                 initialIndex: Math.max(0, currentIdx),
             });
@@ -166,6 +167,7 @@ const openNow = (item) => {
             url: docUrl,
             fileName: item.name,
             extension: ext,
+            item: item.is_cloud ? undefined : item,
         });
     }
     // Looking inside needs archive tools; when the owner turned them off the archive downloads like any file
