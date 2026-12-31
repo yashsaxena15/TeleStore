@@ -10,6 +10,7 @@ import { Dock } from "@/components/layout/dock/Dock";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { ErrorBoundary } from "@/components/feedback/ErrorBoundary";
 import authService from "@/features/auth/authService";
+import { hasSavedLogins, savedLogin } from "@/features/telegram/telegramLogins";
 import { TopBar } from "@/components/layout/TopBar";
 import { FileGrid } from "./FileGrid";
 import { FilePagination } from "./FilePagination";
@@ -45,6 +46,7 @@ const PAGE_CLASS = "flex-1 flex flex-col h-full min-h-0 overflow-hidden animate-
 const Transfers = lazy(() => import("@/features/transfers/Transfers"));
 const ConnectCloudModal = lazy(() => import("@/features/cloud/ConnectCloudModal").then((m) => ({ default: m.ConnectCloudModal })));
 const FolderDownloadDialog = lazy(() => import("@/features/explorer/dialogs/FolderDownloadDialog").then((m) => ({ default: m.FolderDownloadDialog })));
+const LogoutDialog = lazy(() => import("@/features/telegram/LogoutDialog").then((m) => ({ default: m.LogoutDialog })));
 const WebDAVMountDialog = lazy(() => import("@/features/cloud/WebDAVMountDialog").then((m) => ({ default: m.WebDAVMountDialog })));
 const VaultModal = lazy(() => import("@/features/vault/VaultModal").then((m) => ({ default: m.VaultModal })));
 const RemoteDownloadDialog = lazy(() => import("@/features/cloud/RemoteDownloadDialog").then((m) => ({ default: m.RemoteDownloadDialog })));
@@ -142,6 +144,15 @@ export const FileExplorer = () => {
     const [renamingItem, setRenamingItem] = useState(null);
     const [folderDownloadInfo, setFolderDownloadInfo] = useState(null);
     const [showWebDAVDialog, setShowWebDAVDialog] = useState(false);
+    const [logoutOpen, setLogoutOpen] = useState(false);
+    const logOut = () => Promise.resolve(authService.logout()).catch(() => { }).finally(() => navigate("/login"));
+    // With a Telegram sign-in saved in this browser, "Log out" first asks whether to keep it
+    const askLogOut = async () => {
+        if (!hasSavedLogins()) return logOut();
+        const user = await authService.getCurrentUser().catch(() => null);
+        if (user && !savedLogin(user.telegramUserId)) return logOut();
+        setLogoutOpen(true);
+    };
     const [showVaultModal, setShowVaultModal] = useState(false);
     const [userEmail, setUserEmail] = useState("");
     const [username, setUsername] = useState("");
@@ -701,7 +712,7 @@ export const FileExplorer = () => {
                 refetch();
                 return;
             case "logout":
-                Promise.resolve(authService.logout()).catch(() => { }).finally(() => navigate("/login"));
+                askLogOut();
                 return;
             default:
                 logger.warn("Unknown shell action", id);
@@ -827,6 +838,7 @@ export const FileExplorer = () => {
 
       <WhenOpen open={!!folderDownloadInfo}><FolderDownloadDialog open={!!folderDownloadInfo} info={folderDownloadInfo} onClose={() => setFolderDownloadInfo(null)} onDownloadPart={handleDownloadFolderPart} onDownloadAll={handleDownloadAllFolderParts}/></WhenOpen>
 
+      <WhenOpen open={logoutOpen}><LogoutDialog open={logoutOpen} onClose={() => setLogoutOpen(false)} onLogout={logOut}/></WhenOpen>
       <WhenOpen open={showWebDAVDialog}><WebDAVMountDialog open={showWebDAVDialog} onOpenChange={setShowWebDAVDialog} username={username || undefined}/></WhenOpen>
 
       <WhenOpen open={showVaultModal}><VaultModal isOpen={showVaultModal} onClose={() => setShowVaultModal(false)} onSuccess={handleVaultUnlocked} userEmail={userEmail}/></WhenOpen>
