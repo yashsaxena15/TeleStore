@@ -6,6 +6,7 @@ describe("settings tabs", () => {
         expect(settingsTabFromLocation("/profile")).toBe("account");
         expect(settingsTabFromLocation("/users")).toBe("users");
         expect(settingsTabFromLocation("/settings", "?tab=vault")).toBe("vault");
+        expect(settingsTabFromLocation("/settings", "?tab=telegram")).toBe("telegram");
         expect(settingsTabFromLocation("/settings", "?tab=nope")).toBe("account");
         expect(settingsTabFromLocation("/settings")).toBe("account");
     });

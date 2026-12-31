@@ -9,7 +9,7 @@ import { request } from "@/lib/api";
 import authService from "@/features/auth/authService";
 import { forgetLogin, rememberLogin, savedLogin, sessionName } from "./telegramLogins";
 
-let state = { status: "off" }; // off | connecting | signedOut | qr | password | checking | ready | error
+let state = { status: "off" }; // off | connecting | unlinked | signedOut | qr | password | checking | ready | error
 const listeners = new Set();
 const setState = (next) => {
     state = next;
@@ -104,14 +104,39 @@ async function findChannel(tg) {
     return null;
 }
 
+/** Ends the login on Telegram's side; false if Telegram couldn't be reached. */
+async function endLogin(tg) {
+    try {
+        await Promise.race([
+            tg.logOut(),
+            new Promise((_, reject) => { setTimeout(() => reject(new Error("Telegram didn't answer")), 10_000); }),
+        ]);
+        return true;
+    }
+    catch (error) {
+        return loginGone(error);
+    }
+}
+
+/** Signs a Telegram account that can't be used here out again, and says why. */
+async function refuse(tg, accountId, reason) {
+    const ended = await endLogin(tg);
+    await dropLogin(accountId);
+    setState({ status: "signedOut", error: ended ? reason : `${reason} Also remove this browser in Telegram: Settings > Devices.` });
+}
+
+/** Every sign-in and reconnect ends here: only the Telegram account linked to this TeleStore account
+ *  is accepted, and only if it's in the storage channel. */
 async function finish(tg, accountId) {
     setState({ status: "checking" });
     const me = await tg.getMe();
+    if (String(me.id) !== accountId) {
+        await refuse(tg, accountId, "This isn't the Telegram account linked to your TeleStore account. Sign in with the linked one (see Settings > Account).");
+        return;
+    }
     const found = await findChannel(tg);
     if (!found) {
-        await tg.logOut().catch(() => { });
-        await dropLogin(accountId);
-        setState({ status: "signedOut", error: "That Telegram account isn't in your TeleStore storage channel. Sign in with the account that owns the channel." });
+        await refuse(tg, accountId, "Your Telegram account isn't in your TeleStore storage channel. Join the channel, then sign in again.");
         return;
     }
     channel = found;
@@ -133,7 +158,10 @@ export function connect() {
             account = null;
             session = siteSession();
             const user = await authService.getCurrentUser();
-            if (!user.telegramUserId) throw new Error("Connect Telegram to your TeleStore account first (Settings > Account).");
+            if (!user.telegramUserId) {
+                setState({ status: "unlinked", error: "Connect Telegram to your TeleStore account first (Settings > Account)." });
+                return;
+            }
             account = String(user.telegramUserId);
             if (!savedLogin(account)) {
                 setState({ status: "signedOut" });
@@ -211,19 +239,7 @@ export async function cancelSignIn() {
 export async function signOut() {
     if (!isReady()) await connect();
     if (!account) throw new Error(state.error || "Couldn't check your Telegram sign-in.");
-    let ended = false;
-    if (client) {
-        try {
-            await Promise.race([
-                client.logOut(),
-                new Promise((_, reject) => { setTimeout(() => reject(new Error("Telegram didn't answer")), 10_000); }),
-            ]);
-            ended = true;
-        }
-        catch (error) {
-            ended = loginGone(error);
-        }
-    }
+    const ended = client ? await endLogin(client) : false;
     await dropLogin(account);
     setState({ status: "signedOut" });
     return ended;

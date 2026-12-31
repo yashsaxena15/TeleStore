@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Link } from "react-router-dom";
 import { encode } from "uqr";
 import { Loader2, Send } from "lucide-react";
 import { toast } from "sonner";
@@ -49,13 +50,21 @@ export const TelegramPanel = () => {
     };
     const busy = { off: "Connecting to Telegram…", connecting: "Connecting to Telegram…", checking: "Checking your Telegram account…" }[state.status];
 
-    return (<SettingsPanel icon={Send} title="Telegram on this browser" description="Files go straight between Telegram and this computer. The sign-in stays in this browser only."
+    return (<SettingsPanel icon={Send} title="Telegram on this browser" description="Optional. Lets this browser move your files straight to and from Telegram. The sign-in stays in this browser only."
         actions={state.status === "ready" && <Button variant="outline" size="sm" className="h-8" onClick={end}>Sign out of Telegram</Button>}>
       {busy && <p className="text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin"/>{busy}</p>}
       {state.status === "ready" && <p className="text-sm flex items-center gap-2">Signed in as {state.name} <StatusPill tone="success">Connected</StatusPill></p>}
+      {state.status === "unlinked" && (<div className="grid gap-3 justify-items-start">
+          <p className="text-sm">{state.error}</p>
+          <Button asChild size="sm" variant="outline"><Link to="/settings?tab=account">Open Account settings</Link></Button>
+        </div>)}
       {state.status === "signedOut" && (<div className="grid gap-3 justify-items-start">
           {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
-          <p className="text-sm text-muted-foreground">Only sign in on a computer you trust: this sign-in can open your whole Telegram account.</p>
+          <ul className="text-sm text-muted-foreground list-disc pl-5 grid gap-1">
+            <li>Use the Telegram account linked to your TeleStore account. Any other is signed out again.</li>
+            <li>Only sign in on a computer you trust: this sign-in can open your whole Telegram account.</li>
+            <li>Never scan a code someone else sends or shows you.</li>
+          </ul>
           <Button size="sm" onClick={signIn}>Sign in with a QR code</Button>
         </div>)}
       {state.status === "qr" && (<div className="grid gap-3 justify-items-start">
