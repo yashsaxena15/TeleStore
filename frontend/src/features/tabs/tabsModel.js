@@ -5,7 +5,7 @@
 // So each tab keeps its own trail, and the browser's Back and Forward only say "one step back"
 // or "one step forward": the step is taken in the tab that is open. `owners` remembers which tab
 // made each browser entry; entries nobody here made (before a reload, say) are taken as they are.
-import { pathFromUrl, sameLocation, viewFromPathname } from "@/features/explorer/lib/explorerRoutes";
+import { explorerUrl, pathFromUrl, sameLocation, viewFromPathname } from "@/features/explorer/lib/explorerRoutes";
 
 export const MAX_TABS = 20;
 const MAX_TRAIL = 50;
@@ -90,7 +90,21 @@ export function step(state, delta) {
 export const canStep = (tab, delta) => Boolean(tab.trail[tab.at + delta]);
 
 /** Keeps what the open tab looks like (search, sorting, selection…) for when it is shown again. */
-export const keep = (state, snapshot) => updateActive(state, (t) => ({ ...t, ...snapshot }));
+export function keep(state, snapshot) {
+    return updateActive(state, (t) => {
+        const tab = { ...t, ...snapshot };
+        const files = snapshot?.files;
+        const place = placeOf(t);
+        // Pages have no folder of their own; a page address without details is the folder itself
+        if (!files || viewOf(place) !== "files") return tab;
+        const shown = { path: files.path, filter: files.filter, crumbs: files.filter?.startsWith("cloud:") ? files.crumbs : null };
+        if (place.explorer && sameLocation(place.explorer, shown)) return tab;
+        // The folder on screen was opened a moment ago and its address has not arrived yet
+        const now = { url: shown.crumbs ? "/" : explorerUrl(shown.path), explorer: shown };
+        const known = !place.explorer || (shown.crumbs && place.explorer.filter === shown.filter);
+        return known ? { ...tab, trail: tab.trail.map((p, i) => (i === tab.at ? now : p)) } : goTo(tab, now);
+    });
+}
 
 /** A new tab goes right after the open one, or after others just opened from it. */
 export function addTab(state, place, { activate = false } = {}) {

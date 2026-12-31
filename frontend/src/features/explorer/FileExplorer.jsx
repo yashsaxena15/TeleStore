@@ -238,6 +238,7 @@ export const FileExplorer = () => {
         queryFn: api.fetchCloudAccounts,
         staleTime: 60000,
     });
+    const accountName = cloudAccountsQuery.data?.accounts?.find((a) => a.id === cloudAccountId)?.account_name;
     // Cloud Files Query
     const cloudQuery = useQuery({
         queryKey: ['cloudFiles', cloudAccountId, cloudFolderId, page, pageSize, sortField, sortOrder, searchQuery],
@@ -251,11 +252,12 @@ export const FileExplorer = () => {
     const refetch = isCloudMode ? () => cloudQuery.refetch() : refetchFiles;
     useEffect(() => {
         if (isCloudMode && cloudFolderId === "root") {
-            const accName = cloudQuery.data?.account_name || "Google Drive";
+            // Known before the folder itself has loaded
+            const accName = cloudQuery.data?.account_name || accountName || "Google Drive";
             setCloudBreadcrumbs([{ id: "root", name: accName }]);
             setCurrentPath([accName]);
         }
-    }, [isCloudMode, cloudAccountId, cloudFolderId, cloudQuery.data?.account_name]);
+    }, [isCloudMode, cloudAccountId, cloudFolderId, cloudQuery.data?.account_name, accountName]);
     const cloudItems = useMemo(() => {
         return isCloudMode ? mapCloudItems(cloudQuery.data, cloudAccountId) : [];
     }, [isCloudMode, cloudQuery.data, cloudAccountId]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeTab, addTab, canStep, closeTab, createState, filesOf, HOME, MAX_TABS, moveTab, parseState, placeOf, recordPop, recordPush, recordReplace, resume, selectTab } from "./tabsModel";
+import { activeTab, addTab, canStep, closeTab, createState, filesOf, HOME, keep, MAX_TABS, moveTab, parseState, placeOf, recordPop, recordPush, recordReplace, resume, selectTab } from "./tabsModel";
 
 const folder = (...path) => ({ url: `/${path.join("/")}`, explorer: { path: ["Home", ...path], filter: "all", crumbs: null } });
 const page = (url) => ({ url, explorer: null });
@@ -68,6 +68,21 @@ describe("several tabs", () => {
         expect(left.active).toBe(a);
         expect(closeTab(left, a)).toBe(left);
         expect(closeTab(s, a).active).toBe(b);
+    });
+    it("keeps a folder opened just before the switch, and its Back", () => {
+        const s = keep(createState(HOME, 0), { files: folder("Movies").explorer, ui: {} });
+        expect(url(s)).toBe("/Movies");
+        expect(canStep(activeTab(s), -1)).toBe(true);
+        // Nothing new on screen: nothing is added
+        expect(activeTab(keep(s, { files: folder("Movies").explorer })).trail).toHaveLength(2);
+        // Under a page, the folder is only remembered
+        expect(url(keep(createState(page("/photos"), 0), { files: folder("Movies").explorer }))).toBe("/photos");
+    });
+    it("corrects a Drive folder's name without adding a step", () => {
+        const drive = (name) => ({ path: [name], filter: "cloud:a:root", crumbs: [{ id: "root", name }] });
+        const s = keep(createState({ url: "/", explorer: drive("Google Drive") }, 0), { files: drive("My Drive") });
+        expect(activeTab(s).trail).toHaveLength(1);
+        expect(filesOf(placeOf(activeTab(s))).path).toEqual(["My Drive"]);
     });
     it("reorders", () => {
         const { s, a, b } = two();

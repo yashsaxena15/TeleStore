@@ -82,6 +82,8 @@ test("switching tabs the moment a folder opens keeps every tab in its own place"
         await expect(row(page, "poster.jpg")).toBeVisible();
         await page.goBack();
         await expect(row(page, "Movies")).toBeVisible();
+        // Opening the same folder twice within 250 ms counts as one double-click
+        await page.waitForTimeout(300);
     }
 });
 
@@ -146,6 +148,23 @@ test("a Google Drive tab keeps its place", async ({ page }) => {
     await tab(page, "My Drive").click();
     await expect(row(page, "Instagram saves")).toBeVisible();
     await page.reload();
+    await expect(row(page, "Instagram saves")).toBeVisible();
+});
+
+test("a Google Drive tab left while it is still loading has its real name", async ({ page }) => {
+    let finish;
+    const loading = new Promise((done) => { finish = done; });
+    await page.route("**/cloud/acc1/files?*", async (route) => {
+        await loading;
+        await route.fallback();
+    });
+    await newTab(page).click();
+    await sidebar(page, "My Drive").click();
+    await expect(tab(page, "My Drive")).toBeVisible();
+    await tab(page, "Home").click();
+    await expect(allTabs(page)).toHaveText(["Home", "My Drive"]);
+    finish();
+    await tab(page, "My Drive").click();
     await expect(row(page, "Instagram saves")).toBeVisible();
 });
 
