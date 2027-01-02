@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To know when the phone changes networks: Telegram must reconnect then, and playback goes on -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Music keeps playing in the background (Media3 session service) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />

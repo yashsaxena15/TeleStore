@@ -23,6 +23,7 @@ import okhttp3.HttpUrl
 /** The app's shared objects, made once in [com.backendforge.telestore.TeleStoreApplication]. */
 class AppContainer(val context: Context) {
     val session = SessionStore(context.applicationContext)
+    val network = NetworkWatch(context.applicationContext)
     val playback = PlaybackQueue()
     val settings = AppSettings(context.applicationContext)
     val appLock = com.backendforge.telestore.security.AppLock(settings)
@@ -67,7 +68,7 @@ class AppContainer(val context: Context) {
     val files: FileCache by lazy { FileCache(context.applicationContext, { api() }) { transfers.store.offlineCopy(context, it) } }
 
     /** Background music; made on first use so the service only starts when a song plays. */
-    val music: MusicController by lazy { MusicController(context.applicationContext) }
+    val music: MusicController by lazy { MusicController(context.applicationContext, network.now) }
     /** Playlists and Liked music, shared by every screen and both players. */
     val playlists: com.backendforge.telestore.ui.playlists.PlaylistStore by lazy {
         com.backendforge.telestore.ui.playlists.PlaylistStore({ api() }, scope)
@@ -96,6 +97,8 @@ class AppContainer(val context: Context) {
                 if (it != null && telegram.available) runCatching { startTelegram() }
             }
         }
+        // Another network: Telegram's connections must be opened again, or they hang for a while
+        scope.launch { network.now.collect { if (telegram.available) telegram.networkChanged(it.kind) } }
         // Signing out stops the music (its stream needs the token that just ended)
         scope.launch {
             session.state.collect {

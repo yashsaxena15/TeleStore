@@ -26,10 +26,12 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import com.backendforge.telestore.core.FileItem
 import com.backendforge.telestore.core.MediaInfo
 import com.backendforge.telestore.core.PlayQueue
 import com.backendforge.telestore.core.PlaybackPlan
+import com.backendforge.telestore.core.PlaybackProblems
 import com.backendforge.telestore.core.Quality
 import com.backendforge.telestore.core.VideoSource
 import com.backendforge.telestore.data.AppContainer
@@ -99,8 +101,9 @@ class VideoViewModel(private val container: AppContainer) : ViewModel() {
 
     val player: ExoPlayer = ExoPlayer.Builder(container.context)
         // Reads downloaded copies (content://) as well as the server (through the app's own client)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(container.context,
-            com.backendforge.telestore.telegram.DirectOrHttpDataSource.Factory(container.telegramFiles, OkHttpDataSource.Factory(container.api().http)))))
+        // One quiet second try; after that the person sees why, and AutoRetry goes on
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(container.context,
+            com.backendforge.telestore.telegram.DirectOrHttpDataSource.Factory(container.telegramFiles, OkHttpDataSource.Factory(container.api().http)))).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1)))
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
             /* handleAudioFocus = */ true, // pauses the music player while a video plays
@@ -112,6 +115,7 @@ class VideoViewModel(private val container: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(VideoState(queue = container.playback.videos, index = container.playback.videoIndex))
     val state: StateFlow<VideoState> = _state.asStateFlow()
 
+    private val retry = AutoRetry(viewModelScope, container.network.now) { if (_state.value.error != null && player.playWhenReady) load(shownPosition()) }
     private var source: VideoSource? = null
     private var info: MediaInfo? = null
     /** The server's audio track while converted (the index among the file's audio streams). */
@@ -131,6 +135,9 @@ class VideoViewModel(private val container: AppContainer) : ViewModel() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            // Loading again, also from the notification's play button: the old message goes
+            if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) _state.update { it.copy(error = null) }
+            if (playbackState == Player.STATE_READY) retry.worked()
             if (playbackState != Player.STATE_ENDED) return
             if (sleepAtEnd) {
                 sleepAtEnd = false
@@ -169,7 +176,9 @@ class VideoViewModel(private val container: AppContainer) : ViewModel() {
             if (source?.converted != true && error.errorCode in FORMAT_ERRORS) {
                 convertInstead(reencode = true, note = "This phone can't play this file, so the server converts it.")
             } else {
-                _state.update { it.copy(error = "Couldn't play this video (${error.errorCodeName}).", buffering = false) }
+                val again = PlaybackProblems.isReading(error.errorCode) && player.playWhenReady && retry.failed()
+                val message = PlaybackProblems.message("video", error.errorCodeName, error.cause?.message, retry.online, again)
+                _state.update { it.copy(error = message, buffering = false) }
             }
         }
     }
@@ -225,6 +234,7 @@ class VideoViewModel(private val container: AppContainer) : ViewModel() {
     fun previous() = if (shownPosition() > 3_000) seekTo(0) else playAt(_state.value.index - 1)
 
     private fun open(index: Int) {
+        retry.cancel()
         info = null
         serverAudioTrack = 0
         mustConvert = false
@@ -302,19 +312,25 @@ class VideoViewModel(private val container: AppContainer) : ViewModel() {
     fun togglePlay() {
         when {
             _state.value.ended -> seekTo(0)
+            // After an error the player has let go of the file: load it again, where it was
+            _state.value.error != null -> {
+                retry.cancel()
+                load(shownPosition())
+            }
             player.isPlaying -> player.pause()
             else -> player.play()
         }
     }
 
     fun pause() {
+        retry.cancel()
         player.pause()
         saveProgress()
     }
 
     fun seekTo(ms: Long) {
         val target = ms.coerceIn(0, _state.value.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
-        if (source?.converted == true) load(target) else player.seekTo(target)
+        if (source?.converted == true || _state.value.error != null) load(target) else player.seekTo(target)
         _state.update { it.copy(positionMs = target) }
         player.play()
     }

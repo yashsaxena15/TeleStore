@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import com.backendforge.telestore.core.DirectConfig
 import com.backendforge.telestore.data.AppVersion
+import com.backendforge.telestore.data.NetworkWatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +81,29 @@ class TelegramAccount(private val context: Context) {
         _state.value = TgState.Starting
         runCatching { Client.execute(TdApi.SetLogVerbosityLevel(1)) }
         client = Client.create({ onUpdate(it) }, null, null)
+        tellNetwork()
+    }
+
+    @Volatile private var network: TdApi.NetworkType? = null
+
+    /**
+     * The phone is on another network. Telegram's library needs to hear this each time, also for the
+     * same kind: it then opens its connections again instead of waiting on the old network's.
+     */
+    fun networkChanged(kind: NetworkWatch.Kind) {
+        network = when (kind) {
+            NetworkWatch.Kind.WIFI -> TdApi.NetworkTypeWiFi()
+            NetworkWatch.Kind.MOBILE -> TdApi.NetworkTypeMobile()
+            NetworkWatch.Kind.OTHER -> TdApi.NetworkTypeOther()
+            // Not told: Telegram would stop trying altogether. The next network comes through here
+            NetworkWatch.Kind.NONE -> return
+        }
+        tellNetwork()
+    }
+
+    private fun tellNetwork() {
+        val type = network ?: return
+        if (client != null) scope.launch { runCatching { send(TdApi.SetNetworkType(type)) } }
     }
 
     private fun onUpdate(update: TdApi.Object) {
@@ -191,9 +215,9 @@ class TelegramAccount(private val context: Context) {
         val fileId = fileIdFor(chatId, messageId)
         val lock = fileLocks.getOrPut(fileId) { kotlinx.coroutines.sync.Mutex() }
         return lock.withLock {
-            val started = System.nanoTime()
             var lastHave = -1L
-            var lastMove = started
+            var lastMove = System.nanoTime()
+            var lastData = lastMove
             while (true) {
                 val have = send(TdApi.GetFileDownloadedPrefixSize(fileId, offset)).size
                 if (have >= length) {
@@ -205,12 +229,14 @@ class TelegramAccount(private val context: Context) {
                 if (have != lastHave) {
                     lastHave = have
                     lastMove = now
+                    lastData = now
                 } else if (now - lastMove > STALL_NS) {
                     wanted.remove(fileId) // nothing arrived for a while (the request was replaced): ask again
                     lastMove = now
                 }
                 want(fileId, offset + have)
-                if (now - started > TIMEOUT_NS) throw TgException(0, "Telegram is too slow to send this file right now.")
+                // Slow is fine while something comes; only silence is a problem
+                if (now - lastData > TIMEOUT_NS) throw TgException(0, "Telegram isn't sending this file right now.")
                 kotlinx.coroutines.delay(POLL_MS)
             }
             send(TdApi.ReadFilePart(fileId, offset, length)).data
@@ -368,7 +394,8 @@ class TelegramAccount(private val context: Context) {
         const val LOW_WATER = 4L shl 20
         const val POLL_MS = 40L
         const val STALL_NS = 4_000_000_000L
-        const val TIMEOUT_NS = 90_000_000_000L
+        /** Longer than the waits Telegram itself asks for (10 to 13 s on free accounts). */
+        const val TIMEOUT_NS = 45_000_000_000L
 
         fun friendly(message: String): String = when {
             message.contains("PHONE_NUMBER_INVALID") -> "That phone number isn't valid. Use the international format, like +91 98765 43210."
