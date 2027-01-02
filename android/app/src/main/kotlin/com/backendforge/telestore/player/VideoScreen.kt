@@ -563,6 +563,7 @@ private fun FullscreenControls(
         }
         CenterButtons(state, onPrevious, onTogglePlay, onNext, Modifier.align(Alignment.Center))
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 6.dp)) {
+            state.error?.let { Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 4.dp)) }
             val duration = state.durationMs.coerceAtLeast(1)
             Slider(
                 value = scrubbing ?: (state.positionMs.toFloat() / duration).coerceIn(0f, 1f),

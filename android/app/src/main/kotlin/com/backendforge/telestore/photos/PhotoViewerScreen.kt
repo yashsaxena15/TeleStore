@@ -734,7 +734,13 @@ private fun VideoPage(url: String, poster: String?, api: TeleStoreApi, active: B
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
                         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-                        player.playWhenReady = !player.playWhenReady
+                        // After an error it loads again, where it was
+                        if (player.playerError != null) {
+                            player.prepare()
+                            player.playWhenReady = true
+                        } else {
+                            player.playWhenReady = !player.playWhenReady
+                        }
                     }) {
                         Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(30.dp))
                     }

@@ -292,6 +292,7 @@ fun NowPlayingScreen(
                     item { Chip(Icons.Filled.Speed, if (state.speed == 1f) "Speed" else "${state.speed}×", onGround) { sheet = MusicSheet.SPEED } }
                 }
                 message?.let { Text(it, color = muted, style = MaterialTheme.typography.bodySmall) }
+                state.error?.let { Text(it, color = onGround, style = MaterialTheme.typography.bodyMedium) }
 
                 val duration = state.durationMs.coerceAtLeast(1)
                 Slider(

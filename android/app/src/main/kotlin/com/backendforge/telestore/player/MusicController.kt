@@ -12,7 +12,9 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.backendforge.telestore.core.FileItem
 import com.backendforge.telestore.core.PlayQueue
+import com.backendforge.telestore.core.PlaybackProblems
 import com.backendforge.telestore.core.TeleStoreApi
+import com.backendforge.telestore.data.NetworkWatch
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +54,7 @@ data class MusicState(
  * The app's handle on [PlaybackService]: starts it, sends it the queue and mirrors what it plays
  * as [state] for the mini player and the Now Playing screen. All calls are on the main thread.
  */
-class MusicController(private val context: Context) {
+class MusicController(private val context: Context, network: StateFlow<NetworkWatch.Now>) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -64,8 +66,20 @@ class MusicController(private val context: Context) {
     private val _state = MutableStateFlow(MusicState())
     val state: StateFlow<MusicState> = _state.asStateFlow()
 
+    private val retry = AutoRetry(scope, network) { controller?.let { if (it.playWhenReady) ready(it) } }
+
+    /** After an error the player has let go of the song: this loads it again, where it was. */
+    private fun ready(c: MediaController) {
+        if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) c.prepare()
+    }
+
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = publish()
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) _state.value = _state.value.copy(error = null)
+            if (playbackState == Player.STATE_READY) retry.worked()
+        }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             // "Sleep at the end of this song": the next one doesn't start
@@ -76,7 +90,10 @@ class MusicController(private val context: Context) {
             }
         }
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-            _state.value = _state.value.copy(error = "Couldn't play this song (${error.errorCodeName}).")
+            val again = PlaybackProblems.isReading(error.errorCode) && controller?.playWhenReady == true && retry.failed()
+            _state.value = _state.value.copy(
+                error = PlaybackProblems.message("song", error.errorCodeName, error.cause?.message, retry.online, again),
+            )
         }
     }
 
@@ -129,6 +146,7 @@ class MusicController(private val context: Context) {
                 )
                 .build()
         }
+        retry.cancel()
         _state.value = _state.value.copy(error = null)
         withController { c ->
             c.setMediaItems(mediaItems, index.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)), 0L)
@@ -137,11 +155,24 @@ class MusicController(private val context: Context) {
         }
     }
 
-    fun togglePlay() = withController { if (it.isPlaying) it.pause() else it.play() }
-    fun next() = withController { it.seekToNextMediaItem() }
-    fun previous() = withController { it.seekToPrevious() }
-    fun seekTo(ms: Long) = withController { it.seekTo(ms) }
-    fun skipTo(index: Int) = withController { it.seekTo(index, 0L) }
+    fun togglePlay() = withController {
+        retry.cancel()
+        if (it.isPlaying) it.pause() else {
+            ready(it)
+            it.play()
+        }
+    }
+    fun next() = move { it.seekToNextMediaItem() }
+    fun previous() = move { it.seekToPrevious() }
+    fun seekTo(ms: Long) = move { it.seekTo(ms) }
+    fun skipTo(index: Int) = move { it.seekTo(index, 0L) }
+
+    private fun move(action: (MediaController) -> Unit) = withController {
+        retry.cancel()
+        action(it)
+        ready(it)
+    }
+
     fun toggleShuffle() = withController { it.shuffleModeEnabled = !it.shuffleModeEnabled }
     fun cycleRepeat() = withController {
         it.repeatMode = when (it.repeatMode) {
@@ -178,6 +209,7 @@ class MusicController(private val context: Context) {
 
     /** Stops and clears the queue (sign-out, or the user closes the mini player). */
     fun stop() {
+        retry.cancel()
         controller?.run {
             stop()
             clearMediaItems()

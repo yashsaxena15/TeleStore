@@ -186,7 +186,7 @@ class DirectOrHttpDataSource(private val files: TelegramFiles, private val http:
                     null
                 } else {
                     // Your own files only come from Telegram: the player shows the problem, and trying again uses Telegram
-                    throw IOException("Couldn't play this from Telegram: ${e.message ?: "Telegram isn't connected"}", e)
+                    throw IOException(e.message ?: "Telegram isn't connected.", e)
                 }
             }
         }
