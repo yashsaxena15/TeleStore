@@ -10,7 +10,11 @@ import androidx.media3.datasource.TransferListener
 import com.backendforge.telestore.core.DirectLocation
 import com.backendforge.telestore.core.DownloadTarget
 import com.backendforge.telestore.data.AppContainer
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -47,8 +51,29 @@ class TelegramFiles(private val container: AppContainer) {
     /** Waits for Telegram on this phone to be connected (see AppContainer.awaitTelegram). */
     suspend fun awaitTelegram() = container.awaitTelegram(timeoutMs = 15_000)
 
-    /** A file was played: Telegram's own copies on the phone are kept under 1 GB. */
-    fun played() = container.telegram.trimCache()
+    private val playing = java.util.concurrent.atomic.AtomicInteger(0)
+    private val trimScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var trim: Job? = null
+
+    /** A player opened a file. */
+    fun playStarted() {
+        playing.incrementAndGet()
+        trim?.cancel()
+    }
+
+    /**
+     * A player closed a file: Telegram's own copies on the phone are kept under 1 GB. Only once
+     * nothing has been open for a while: each seek closes and opens the file, and trimming then
+     * deleted the very video being watched.
+     */
+    fun played() {
+        playing.decrementAndGet()
+        trim?.cancel()
+        trim = trimScope.launch {
+            kotlinx.coroutines.delay(TRIM_AFTER_MS)
+            if (playing.get() == 0) container.telegram.trimCache()
+        }
+    }
 
     /** A Private Vault file: it comes through TeleStore (behind the PIN) from now on. */
     fun markVault(fileId: String) {
@@ -98,11 +123,22 @@ class TelegramFiles(private val container: AppContainer) {
                     var at = done - part.start
                     var lastData = System.nanoTime()
                     var lastAsk = lastData
+                    var resets = 0
                     while (at < part.size) {
                         val have = tg.downloadedFrom(fid, at)
                         if (have > 0) {
                             val n = minOf(have, CHUNK, part.size - at)
-                            out.write(tg.readChunk(fid, at, n))
+                            val bytes = try {
+                                tg.readChunk(fid, at, n)
+                            } catch (e: TgException) {
+                                if (!tg.copyIsGone(e) || ++resets > TelegramAccount.MAX_RESETS) throw e
+                                // Its copy is gone from the phone: fetched again from here
+                                tg.dropFile(fid)
+                                tg.startWholeDownload(part.chatId, part.messageId, at)
+                                lastAsk = System.nanoTime()
+                                continue
+                            }
+                            out.write(bytes)
                             at += n
                             done += n
                             onProgress(done, loc.size)
@@ -144,6 +180,8 @@ class TelegramFiles(private val container: AppContainer) {
         /** Room kept free on the phone when starting a part ahead. */
         const val CACHE_RESERVE = 500L shl 20
         const val POLL_MS = 50L
+        /** How long nothing is open before Telegram's cache is trimmed. */
+        const val TRIM_AFTER_MS = 60_000L
         const val STALL_NS = 30_000_000_000L
         const val GIVE_UP_NS = 120_000_000_000L
     }
@@ -194,6 +232,7 @@ class DirectOrHttpDataSource(private val files: TelegramFiles, private val http:
         if (dataSpec.position > found.size) throw IOException("Past the end of the file")
         spec = dataSpec
         loc = found
+        files.playStarted()
         fileId = id
         pos = dataSpec.position
         end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) found.size else minOf(found.size, dataSpec.position + dataSpec.length)

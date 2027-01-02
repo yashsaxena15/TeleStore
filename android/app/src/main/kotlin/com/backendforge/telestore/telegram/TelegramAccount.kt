@@ -218,12 +218,21 @@ class TelegramAccount(private val context: Context) {
             var lastHave = -1L
             var lastMove = System.nanoTime()
             var lastData = lastMove
+            var resets = 0
             while (true) {
                 val have = send(TdApi.GetFileDownloadedPrefixSize(fileId, offset)).size
                 if (have >= length) {
                     // Enough is here; when little is left ready beyond it, the next window is asked for now
                     if (have - length < LOW_WATER) want(fileId, offset + have)
-                    break
+                    try {
+                        return@withLock send(TdApi.ReadFilePart(fileId, offset, length)).data
+                    } catch (e: TgException) {
+                        if (!copyIsGone(e) || ++resets > MAX_RESETS) throw e
+                        // Fetched again from here, as if it had never been on the phone
+                        dropFile(fileId)
+                        lastHave = -1L
+                        continue
+                    }
                 }
                 val now = System.nanoTime()
                 if (have != lastHave) {
@@ -239,9 +248,16 @@ class TelegramAccount(private val context: Context) {
                 if (now - lastData > TIMEOUT_NS) throw TgException(0, "Telegram isn't sending this file right now.")
                 kotlinx.coroutines.delay(POLL_MS)
             }
-            send(TdApi.ReadFilePart(fileId, offset, length)).data
+            error("Not reached")
         }
     }
+
+    /**
+     * Telegram's library says it has these bytes, but its file is gone from the phone: [trimCache] or
+     * Android's own cleaning deleted it. The library forgets a deleted file only when it was complete,
+     * so for a half-fetched one [dropFile] has to make it forget; until then every read fails.
+     */
+    fun copyIsGone(e: TgException): Boolean = e.message == "Failed to read the file"
 
     // ── Downloading whole parts (downloads, not playback) ──
 
@@ -393,6 +409,8 @@ class TelegramAccount(private val context: Context) {
         /** When less than this is ready ahead, the next window is asked for. */
         const val LOW_WATER = 4L shl 20
         const val POLL_MS = 40L
+        /** Times one read starts over because its file was gone from the phone. */
+        const val MAX_RESETS = 3
         const val STALL_NS = 4_000_000_000L
         /** Longer than the waits Telegram itself asks for (10 to 13 s on free accounts). */
         const val TIMEOUT_NS = 45_000_000_000L
