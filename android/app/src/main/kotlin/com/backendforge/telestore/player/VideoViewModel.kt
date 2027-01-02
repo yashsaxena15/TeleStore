@@ -102,7 +102,7 @@ class VideoViewModel(private val container: AppContainer) : ViewModel() {
     val player: ExoPlayer = ExoPlayer.Builder(container.context)
         // Reads downloaded copies (content://) as well as the server (through the app's own client)
         // One quiet second try; after that the person sees why, and AutoRetry goes on
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(container.context,
+        .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(container.context,
             com.backendforge.telestore.telegram.DirectOrHttpDataSource.Factory(container.telegramFiles, OkHttpDataSource.Factory(container.api().http)))).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1)))
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
